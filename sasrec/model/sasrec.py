@@ -1,14 +1,15 @@
 """
-sasrec.py - SASRec model architecture for nanoSASRec v4+
+sasrec.py - SASRec model architecture for nanoSASRec v6+
 
-Shared model components used by train_v4.py and later versions.
+Shared model components used by train_v6.py and later versions. train_v4.py has its own
+copy of the v4 parts, so it stays a single file like v1-v3.
 Architecture is identical to v1-v3 with these refinements:
     - Weight init: truncated normal with std=1/sqrt(d) (Zhai et al. (2024))
     - Reversed positional embeddings (Huang 2025, arxiv: 2504.09596)
     - Causal mask as registered buffer (created once, not per forward pass)
     - Configurable feed-forward network hidden dim and activation function
     - Attention weight dropout (standard in Transformer implementations, e.g. tensor2tensor)
-    - Residual scaling via ReZero (Bachlechner et al. 2020) for stable depth scaling
+    - Residual gates, ReZero (Bachlechner et al. 2020) so far, for stable depth scaling (v6)
     - Relative position bias (Raffel et al. 2020, Zhai et al. 2024) with log-bucketed distances
 """
 
@@ -17,6 +18,14 @@ from typing import Literal, Optional
 
 import torch
 import torch.nn as nn
+
+# Relative bias bucket settings. Both come from T5 (Raffel et al. 2020), a language model;
+# no recommendation paper we know of tuned them. Issues #37 and #38 try other layouts.
+# Half the buckets are exact (distances 0-15), the other half are log-spaced.
+NUM_BIAS_BUCKETS = 32
+# Time gaps are in seconds. The log buckets stretch toward this cap, but because bucket
+# indices round down, the last bucket starts at about 14.2 days, not 30.
+MAX_TIME_GAP = 86400 * 30
 
 
 def init_weights(module: nn.Module, embedding_dim: int):
@@ -41,19 +50,21 @@ def init_weights(module: nn.Module, embedding_dim: int):
         nn.init.zeros_(module.bias)
 
 
-def bucket_relative_positions(relative_positions: torch.Tensor, num_buckets: int = 32) -> torch.Tensor:
+def bucket_relative_positions(
+    relative_positions: torch.Tensor, max_distance: int, num_buckets: int = NUM_BIAS_BUCKETS
+) -> torch.Tensor:
     """Convert relative position distances to bucket indices.
 
     First half of buckets are linear (one per distance for fine-grained recency).
-    Second half are logarithmically spaced (coarse for distant items).
+    Second half are logarithmically spaced (coarse for distant items), up to
+    max_distance, the largest distance the model will see (max_seq_len - 2).
     """
     # with num_buckets=32, this is 16.
     # Distances 0-15 each get their own dedicated bucket.
     # Distance 0 → bucket 0, distance 1 → bucket 1, ..., distance 15 → bucket 15
     max_exact = num_buckets // 2
-    # determine max_distance from the tensor of relative distances itself
-    # guard for sequences where max_distance is less than max_exact
-    max_distance = max(relative_positions.max().item(), max_exact + 1)
+    # guard for short sequences where max_distance is less than max_exact
+    max_distance = max(max_distance, max_exact + 1)
     # only care about non-negative distances (causal: i attends to j where j <= i)
     # negative distances mean "future positions" which causal masking blocks anyway.
     # clamp them to 0 so we don't get negative indices or log-of-negative errors.
@@ -85,19 +96,19 @@ def bucket_relative_positions(relative_positions: torch.Tensor, num_buckets: int
     return buckets
 
 
-def bucket_temporal_distances(relative_timestamps: torch.Tensor, num_buckets: int = 32) -> torch.Tensor:
-    """Convert relative timestamp timedeltas to bucket indices.
+def bucket_temporal_distances(
+    relative_timestamps: torch.Tensor, num_buckets: int = NUM_BIAS_BUCKETS, max_timedelta: int = MAX_TIME_GAP
+) -> torch.Tensor:
+    """Convert relative timestamp timedeltas (seconds) to bucket indices.
 
     First half of buckets are linear (one per timedelta for fine-grained recency).
-    Second half are logarithmically spaced (coarse for larger timedeltas).
+    Second half are logarithmically spaced (coarse for larger timedeltas). Every gap
+    from about 14 days up (see MAX_TIME_GAP) shares the last bucket.
     """
     # with num_buckets=32, this is 16.
-    # Distances 0-15 each get their own dedicated bucket.
-    # Distance 0 → bucket 0, timedelta 1 → bucket 1, ..., timedelta 15 → bucket 15
+    # Gaps of 0-15 seconds each get their own dedicated bucket.
+    # 0 s → bucket 0, 1 s → bucket 1, ..., 15 s → bucket 15
     max_exact = num_buckets // 2
-    # determine max_timedelta as a lookback window in seconds
-    # picked 30 days which covers most user behavior windows
-    max_timedelta = 86400 * 30  # 30 days in seconds
     # only care about non-negative timedeltas (causal: i attends to j where j <= i)
     # negative timedeltas mean "future timestamps" which causal masking blocks anyway.
     # clamp them to 0 so we don't get negative indices or log-of-negative errors.
@@ -234,20 +245,29 @@ class AttentionBlock(nn.Module):
         num_heads: int = 1,
         ffn_dim: Optional[int] = None,
         ffn_activation: Literal["relu", "gelu"] = "relu",
-        scale_residual: bool = False,
+        residual_gate: Literal["none", "rezero", "ligr"] = "none",
     ):
 
         super().__init__()
+
+        # Residual gate (CURRICULUM v6): what multiplies each sublayer's output before it is
+        # added back onto the residual stream x.
+        #   "none":   x + F(LayerNorm(x)), the plain pre-LN block of v4 and v5.
+        #   "rezero": x + alpha * F(LayerNorm(x)), one learned scalar per sublayer that starts at 0
+        #             (ReZero, Bachlechner et al. 2020), so every block starts as a pass-through.
+        #   "ligr":   x + sigmoid(W x) * F(LayerNorm(x)), a gate per feature and position computed
+        #             from x (LiGR, arXiv 2502.03417, used by eSASRec). Not implemented yet, see issue #42.
+        if residual_gate == "ligr":
+            raise NotImplementedError("The LiGR residual gate is not implemented yet, see issue #42")
+        self.residual_gate = residual_gate
 
         # determine feed-forward network arguments
         ffn_hidden_dim = ffn_dim or embedding_dim
         ffn_activation_module = nn.GELU() if ffn_activation == "gelu" else nn.ReLU()
 
         # setup learnable parameters
-        self.scale_residual = scale_residual
-        # See for detail - ReZero (Bachlechner et al. 2020)
-        if self.scale_residual:
-            # one learnable scaler per residual connection
+        if self.residual_gate == "rezero":
+            # one learnable scalar per residual connection
             self.residual_scalar_attn = nn.Parameter(torch.zeros(1))
             self.residual_scalar_ffn = nn.Parameter(torch.zeros(1))
 
@@ -276,7 +296,7 @@ class AttentionBlock(nn.Module):
         y = self.dropout_attn(y)
         # residual connection: add original input back so gradients
         # can flow without having to go through attention
-        if self.scale_residual:
+        if self.residual_gate == "rezero":
             x = x + (self.residual_scalar_attn * y)
         else:
             x = x + y
@@ -285,7 +305,7 @@ class AttentionBlock(nn.Module):
         y = self.ffn(y)
         y = self.dropout_ffn(y)
         # residual connections
-        if self.scale_residual:
+        if self.residual_gate == "rezero":
             x = x + (self.residual_scalar_ffn * y)
         else:
             x = x + y
@@ -303,9 +323,9 @@ class SASRec(nn.Module):
         num_heads: int = 1,
         ffn_dim: Optional[int] = None,
         ffn_activation: Literal["relu", "gelu"] = "relu",
-        scale_residual: bool = False,
+        residual_gate: Literal["none", "rezero", "ligr"] = "none",
         relative_bias: bool = False,
-        num_relative_bias_buckets: int = 32,
+        num_relative_bias_buckets: int = NUM_BIAS_BUCKETS,
     ):
 
         super().__init__()
@@ -344,7 +364,7 @@ class SASRec(nn.Module):
                     num_heads=num_heads,
                     ffn_dim=ffn_dim,
                     ffn_activation=ffn_activation,
-                    scale_residual=scale_residual,
+                    residual_gate=residual_gate,
                 )
                 for _ in range(num_blocks)
             ]
@@ -356,6 +376,15 @@ class SASRec(nn.Module):
         # NOTE: do not need to add other 2 dimensions to `ones`` creation due to broadcasting in masked_fill later
         mask = torch.triu(torch.ones((max_seq_len - 1, max_seq_len - 1)), diagonal=1).bool()
         self.register_buffer("causal_mask", mask)
+        if self.use_relative_bias:
+            # Bucket the distance between every query and key position once, here, rather than
+            # in every forward pass. Distance i - j counts how many steps back key j is from query i.
+            # persistent=False keeps it out of saved checkpoints, since it can always be rebuilt.
+            positions = torch.arange(max_seq_len - 1)
+            distances = positions.unsqueeze(1) - positions.unsqueeze(0)  # (max_seq_len - 1, max_seq_len - 1)
+            # the farthest a key can be from its query is max_seq_len - 2 steps
+            buckets = bucket_relative_positions(distances, max_seq_len - 2, num_relative_bias_buckets)
+            self.register_buffer("position_buckets", buckets, persistent=False)
 
     def forward(self, x: torch.Tensor, timestamps: Optional[torch.Tensor] = None) -> torch.Tensor:
         batch_size, seq_len = x.size()
@@ -364,11 +393,8 @@ class SASRec(nn.Module):
 
         if self.use_relative_bias:
             # calculate relative position and temporal biases to use later
-            positions = torch.arange(seq_len, device=x.device)
-            relative_position_distances = positions.unsqueeze(1) - positions.unsqueeze(0)  # (seq_len, seq_len)
-            relative_position_buckets = bucket_relative_positions(
-                relative_position_distances, num_buckets=self.num_relative_bias_buckets
-            )
+            # every (query, key) distance was bucketed once in __init__, so just slice
+            relative_position_buckets = self.position_buckets[:seq_len, :seq_len]  # (seq_len, seq_len)
             position_biases = self.position_bias_embedding_table(
                 relative_position_buckets
             )  # (seq_len, seq_len, num_heads)

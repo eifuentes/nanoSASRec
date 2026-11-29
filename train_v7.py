@@ -13,7 +13,7 @@ ablation (Table 3) shows temporal bias is more important than positional
 bias for sequential recommendation.
 
 Distances are log-bucketed: fine-grained for recent items (0-15 steps/seconds),
-coarse for distant items. 32 buckets each, shared across all attention blocks.
+coarse for distant items. 32 buckets each (T5's layout), shared across all attention blocks.
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
@@ -58,10 +58,12 @@ def main():
     parser.add_argument("--blocks", type=int, default=8, help="Number of attention blocks")
     parser.add_argument("--heads", type=int, default=8, help="Number of attention heads")
     parser.add_argument(
-        "--scale-res",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="ReZero residual scaling (disable with --no-scale-res)",
+        "--residual-gate",
+        type=str,
+        default="rezero",
+        choices=["none", "rezero", "ligr"],
+        help="What scales each sublayer's output before the residual add (CURRICULUM v6). none: plain pre-LN as "
+        "in v5. rezero: one learned scalar per sublayer, starting at 0. ligr: not implemented yet (issue #42)",
     )
     parser.add_argument(
         "--rel-bias",
@@ -77,6 +79,11 @@ def main():
     parser.add_argument("--device", type=str, default="cpu", help="Device to run computation")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
     parser.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="Exact run-to-run results on the same GPU model, about 20%% slower (see README)",
+    )
+    parser.add_argument(
         "--checkpoint-dir", type=str, default="checkpoints", help="Root directory for resumable checkpoints"
     )
     parser.add_argument(
@@ -91,7 +98,7 @@ def main():
     print(f"{'=' * 60}\n")
 
     # set seed across python, numpy, and torch
-    set_seed(args.seed)
+    set_seed(args.seed, deterministic=args.deterministic)
 
     # Determine device
     device = torch.device(args.device)
@@ -124,7 +131,7 @@ def main():
         num_heads=args.heads,
         ffn_dim=args.ffn_dim,
         ffn_activation=args.ffn_activation,
-        scale_residual=args.scale_res,
+        residual_gate=args.residual_gate,
         relative_bias=args.rel_bias,
     )
     num_params = sum(p.numel() for p in model.parameters())

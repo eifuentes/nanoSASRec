@@ -1,19 +1,17 @@
 """
 train_v7.py — SASRec + Relative Position & Temporal Bias
 
-Replaces absolute position embeddings with relative attention bias.
-Instead of adding position vectors to item embeddings (entangling content
-and position), injects position information directly into attention scores
-as a learned bias based on the distance between positions.
+HSTU's first idea, tried on the SASRec block. Replaces absolute position embeddings with
+relative attention bias: instead of adding position vectors to item embeddings (entangling
+content and position), adds a learned number to each attention score based on how far apart
+the query and key items are, in steps and in seconds.
 
-Adds temporal bias from interaction timestamps, the time delta between
-each pair of interactions is log-bucketed and looked up as a separate
-learned bias, additive with positional bias. The Scaling New Frontiers
-ablation (Table 3) shows temporal bias is more important than positional
-bias for sequential recommendation.
-
-Distances are log-bucketed: fine-grained for recent items (0-15 steps/seconds),
-coarse for distant items. 32 buckets each (T5's layout), shared across all attention blocks.
+Both biases are options (sasrec/model/bias.py):
+    --rel-pos-bias   bucket32 (T5's layout, default) or per-distance (Meta's HSTU code)
+    --rel-time-bias  bucket32 (T5's layout in seconds, default) or log128 (Meta's HSTU code)
+    --abs-pos-emb    keep v6's absolute positions as well, as HSTU does
+Either bias can be turned off with `none`, to see which one does the work. The Scaling New
+Frontiers ablation (Table 3) finds the temporal bias matters more than the positional one.
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
@@ -32,10 +30,12 @@ from datetime import datetime, timezone
 import torch
 from torch.optim import Adam
 
-from sasrec import checkpoint, get_git_sha, set_seed
-from sasrec.dataset import load_data, load_item_titles, sample_batch
+from sasrec import checkpoint, get_git_sha, set_seed, set_tf32
+from sasrec.dataset import load_data, load_item_titles, sample_batch, sample_negatives_per_position
 from sasrec.evaluate import demo, evaluate
+from sasrec.loss import sampled_softmax_loss
 from sasrec.model import SASRec
+from sasrec.model.bias import POSITION_BIASES, TIME_BIASES
 
 # Possible datasets for training
 DATASETS = ("ml-1m", "ml-20m")
@@ -66,18 +66,57 @@ def main():
         "in v5. rezero: one learned scalar per sublayer, starting at 0. ligr: not implemented yet (issue #42)",
     )
     parser.add_argument(
-        "--rel-bias",
+        "--rel-pos-bias",
+        type=str,
+        default="bucket32",
+        choices=POSITION_BIASES,
+        help="Relative position bias (sasrec/model/bias.py). bucket32: distances 0-15 exact, then 16 log "
+        "buckets. per-distance: one learned value per distance",
+    )
+    parser.add_argument(
+        "--rel-time-bias",
+        type=str,
+        default="bucket32",
+        choices=TIME_BIASES,
+        help="Relative time bias (sasrec/model/bias.py). bucket32: 0-15 s exact, then 16 log buckets to a "
+        "30-day cap. log128: log buckets, each about 1.35x wider, no cap",
+    )
+    parser.add_argument(
+        "--abs-pos-emb",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Relative position and temporal bias (disable with --no-rel-bias)",
+        default=False,
+        help="Also add v6's absolute position embeddings to the input",
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
     parser.add_argument("--epochs", type=int, default=50, help="Number of epochs for training")
+    parser.add_argument(
+        "--negatives",
+        type=str,
+        default="user",
+        choices=["user", "position"],
+        help="How negatives are drawn (sasrec/loss.py). user: one set per user, reused at every position, "
+        "skipping the user's history. position: a fresh set at every position from the whole catalog",
+    )
     parser.add_argument("--num-negatives", type=int, default=512, help="Number of negatives to sample for training")
+    parser.add_argument(
+        "--temperature", type=float, default=1.0, help="Divide the logits by this before the softmax (v9)"
+    )
+    parser.add_argument(
+        "--l2-norm",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="L2-normalize outputs and item embeddings, so scores are cosine similarities (v9)",
+    )
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=10, help="Evaluate every N epochs")
     parser.add_argument("--device", type=str, default="cpu", help="Device to run computation")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
+    parser.add_argument(
+        "--tf32",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use TF32 matrix multiplies on CUDA, as Meta's HSTU configs do (DETAILS.md)",
+    )
     parser.add_argument(
         "--deterministic",
         action="store_true",
@@ -99,6 +138,7 @@ def main():
 
     # set seed across python, numpy, and torch
     set_seed(args.seed, deterministic=args.deterministic)
+    set_tf32(args.tf32)
 
     # Determine device
     device = torch.device(args.device)
@@ -132,7 +172,9 @@ def main():
         ffn_dim=args.ffn_dim,
         ffn_activation=args.ffn_activation,
         residual_gate=args.residual_gate,
-        relative_bias=args.rel_bias,
+        abs_pos_emb=args.abs_pos_emb,
+        rel_pos_bias=args.rel_pos_bias,
+        rel_time_bias=args.rel_time_bias,
     )
     num_params = sum(p.numel() for p in model.parameters())
     print(f"Model parameters: {num_params:,}")
@@ -169,7 +211,7 @@ def main():
                 num_items=num_items,
                 max_len=args.max_len,
                 batch_size=args.batch_size,
-                num_negs=args.num_negatives,
+                num_negs=args.num_negatives if args.negatives == "user" else 0,
                 timestamps=user_train_ts,
             )
 
@@ -184,46 +226,21 @@ def main():
             output_embedding_seq = model.forward(
                 input_seq, timestamps=input_timestamps
             )  # (batch_size, seq_len, embedding_dim)
-            pos_embedding_seq = model.item_embedding_table(pos_seq)  # (batch_size, seq_len, embedding_dim)
-            neg_embedding_seq = model.item_embedding_table(neg_seq)  # (batch_size, num_negs, embedding_dim)
+            # Negatives: one set per user from sample_batch, or a fresh set at every position
+            if args.negatives == "position":
+                neg_seq = sample_negatives_per_position(pos_seq, num_items, args.num_negatives)
 
-            # Calculate the scores aka logits with the processed input sequence for the positive and negative examples each
-            pos_logits_seq = torch.multiply(output_embedding_seq, pos_embedding_seq).sum(
-                dim=-1
-            )  # (batch_size, seq_len)
-            neg_logits_seq = torch.matmul(
-                output_embedding_seq, neg_embedding_seq.transpose(1, 2)
-            )  # size(batch_size, seq_len, num_negs)
-
-            # Calculate Sampled Softmax Loss (SSML)
+            # Calculate Sampled Softmax Loss (SSML), see sasrec/loss.py
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
-            # NOTE: the version used below is numerically unstable solution
-            # if any negative scores are large (say > 80), exp(80) overflows float32.
-            # This won't happen in early training but could in later epochs
-            # as the model becomes more confident
-            neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
-            pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
-            loss = -torch.log(
-                pos_seq_logits_exp / (pos_seq_logits_exp + neg_seq_logits_exp_sum)
-            )  # size(batch_size, seq_len)
-            # Below would be the more stable version than above but not as easy to read
-            # -----
-            # stack positive and negatives together: (batch_size, seq_len, 1 + num_negs)
-            # logits_seq = torch.cat([pos_logits_seq.unsqueeze(dim=-1), neg_logits_seq], dim=-1)
-            # logsumexp across candidates, then subtract the positive score
-            # loss = torch.logsumexp(logits_seq, dim=-1) - pos_logits_seq
-            # -----
-
-            # Apply mask to remove sequences that have padding values as positive targets
-            # which are invalid targets and add noise to the loss signal
-            # Example:
-            # original (padded):  [0, 0, 0, A, B, C]
-            #             input:  [0, 0, 0, A, B]     (padded[:-1])
-            #            target:  [0, 0, A, B, C]     (padded[1:])
-            mask = pos_seq != 0  # boolean True where pad value `0` is not present
-            loss = loss * mask
-            # preserves averaging with variable padded sequences over only valid positions
-            ssml = loss.sum() / mask.sum()
+            # Positions whose target is padding are left out of the average.
+            ssml = sampled_softmax_loss(
+                output_embedding_seq,
+                pos_seq,
+                neg_seq,
+                model.item_embedding_table,
+                temperature=args.temperature,
+                l2_norm=args.l2_norm,
+            )
             # Conduct backwards propagation and update parameters
             ssml.backward()
             optimizer.step()
@@ -248,6 +265,7 @@ def main():
                     topk=args.topk,
                     user_train_ts=user_train_ts,
                     user_valid_ts=user_valid_ts,
+                    l2_norm=args.l2_norm,
                 )
             # log metrics and loss so far
             avg_loss = epoch_loss / batches_per_epoch
@@ -286,6 +304,7 @@ def main():
             topk=args.topk,
             user_train_ts=user_train_ts,
             user_valid_ts=user_valid_ts,
+            l2_norm=args.l2_norm,
         )
     ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
     print(
@@ -311,6 +330,7 @@ def main():
                 titles,
                 user_train_ts=user_train_ts,
                 user_valid_ts=user_valid_ts,
+                l2_norm=args.l2_norm,
             )
 
 

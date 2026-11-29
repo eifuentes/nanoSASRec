@@ -6,6 +6,7 @@ import random
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+import torch
 
 
 def load_data(
@@ -167,3 +168,16 @@ def sample_batch(
     if timestamps is not None:
         return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, timestamp_batch
     return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, None
+
+
+def sample_negatives_per_position(pos_seq: torch.Tensor, num_items: int, num_negs: int) -> torch.Tensor:
+    """A fresh set of negatives for every position, drawn uniformly from the whole catalog (v9).
+
+    This is how Meta's HSTU code and eSASRec's draw negatives. Unlike sample_batch, it doesn't
+    skip the user's history, so a negative can equal the target; the loss masks those collisions.
+    Draws on pos_seq's device with torch's RNG, which set_seed(...) and checkpoints control.
+
+    Returns:
+        (batch_size, seq_len, num_negs) item IDs in 1..num_items (0 is padding)
+    """
+    return torch.randint(1, num_items + 1, (*pos_seq.shape, num_negs), device=pos_seq.device)

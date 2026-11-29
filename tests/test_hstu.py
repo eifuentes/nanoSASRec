@@ -1,0 +1,101 @@
+"""Tests that v8+'s HSTU layer (sasrec/model/hstu.py) follows Meta's research code."""
+
+import torch
+import torch.nn.functional as F
+
+from sasrec.model import HSTU
+from sasrec.model.bias import RelativeAttentionBias
+from sasrec.model.hstu import HSTULayer
+
+NUM_ITEMS = 30
+
+
+def _meta_layer(x, uvqk, o_weight, o_bias, rel_attn_bias, num_heads, eps=1e-6):
+    """Meta's SequentialTransductionUnitJagged.forward (research/modeling/sequential/hstu.py), written densely.
+
+    The config behind the ML-20M numbers: normalization="rel_bias", linear_activation="silu",
+    concat_ua=False, in eval mode (no dropout), for sequences without padding. uvqk is Meta's
+    (D, 4D) parameter, used as normed_x @ uvqk.
+    """
+    B, n, D = x.shape
+    normed_x = F.layer_norm(x, normalized_shape=[D], eps=eps)
+    batched_mm_output = F.silu(torch.matmul(normed_x, uvqk))
+    u, v, q, k = torch.split(batched_mm_output, [D, D, D, D], dim=-1)
+    qk_attn = torch.einsum("bnhd,bmhd->bhnm", q.view(B, n, num_heads, -1), k.view(B, n, num_heads, -1))
+    qk_attn = qk_attn + rel_attn_bias.unsqueeze(1)
+    qk_attn = F.silu(qk_attn) / n
+    invalid_attn_mask = 1.0 - torch.triu(torch.ones(n, n), diagonal=1)
+    qk_attn = qk_attn * invalid_attn_mask.unsqueeze(0).unsqueeze(0)
+    attn_output = torch.einsum("bhnm,bmhd->bnhd", qk_attn, v.reshape(B, n, num_heads, -1)).reshape(B, n, D)
+    o_input = u * F.layer_norm(attn_output, normalized_shape=[D], eps=eps)
+    return F.linear(o_input, o_weight, o_bias) + x
+
+
+def test_layer_matches_metas_layer():
+    torch.manual_seed(0)
+    seq_len, dim, heads = 8, 16, 4
+    bias = RelativeAttentionBias(
+        max_seq_len=seq_len + 1, num_heads=heads, position_bias="per-distance", time_bias="none", per_head=False
+    )
+    layer = HSTULayer(
+        embedding_dim=dim, num_heads=heads, dropout_rate=0.0, max_seq_len=seq_len + 1, relative_bias=bias
+    ).eval()
+    for p in layer.parameters():
+        p.data.normal_(0, 0.5)  # make every term matter
+    x = torch.randn(2, seq_len, dim)
+    mask = torch.triu(torch.ones(seq_len, seq_len, dtype=torch.bool), diagonal=1).expand(2, 1, seq_len, seq_len)
+    with torch.no_grad():
+        ours = layer(x, mask=mask)
+        meta = _meta_layer(
+            x, layer.uvqk_proj.weight.T, layer.out_proj.weight, layer.out_proj.bias, bias(seq_len)[:, 0], heads
+        )
+    assert torch.allclose(ours, meta, atol=1e-5)
+
+
+def _model(**kwargs):
+    torch.manual_seed(0)
+    model = HSTU(NUM_ITEMS, 9, dropout_rate=0.0, embedding_dim=16, num_blocks=2, num_heads=2, **kwargs).eval()
+    for p in model.parameters():
+        p.data.normal_(0, 0.5)
+    return model
+
+
+def test_padding_changes_nothing():
+    # Sequences are padded on the left. Padding keys are masked, positions count from the first
+    # real item, and the padding embedding is zero, so the same history gives the same outputs
+    # however much padding comes before it. (Without dividing by the sequence length, which
+    # changes with the padding by design.)
+    model = _model(attn_length_norm=False)
+    items = torch.tensor([[5, 9, 2, 7]])
+    timestamps = torch.tensor([[100, 200, 5_000, 90_000]])
+    padded = torch.cat([torch.zeros(1, 4, dtype=torch.long), items], dim=1)
+    # padding timestamps are garbage on purpose: masked keys must not read them
+    padded_ts = torch.cat([torch.tensor([[7, 10**9, 3, 12]]), timestamps], dim=1)
+    with torch.no_grad():
+        assert torch.allclose(model(items, timestamps), model(padded, padded_ts)[:, 4:], atol=1e-5)
+
+
+def test_metas_init_and_input_scale():
+    torch.manual_seed(0)
+    model = HSTU(2_000, 200, dropout_rate=0.0, embedding_dim=256, num_blocks=1, num_heads=8)
+    items = model.item_embedding_table.weight[1:]
+    # std 0.02, cut at 2 std as in Meta's truncated_normal, which leaves a std of about 0.88 * 0.02
+    assert abs(items.std().item() - 0.88 * 0.02) < 0.001
+    assert items.abs().max() <= 0.04  # truncated at 2 std
+    assert torch.all(model.item_embedding_table.weight[0] == 0)  # padding
+    assert abs(model.hstu_layers[0].uvqk_proj.weight.std().item() - 0.02) < 0.002
+    # Meta's LayerNorms in the layer have no learned scale or shift
+    assert model.hstu_layers[0].input_norm.weight is None
+    # no ReZero: the U gate does the gating
+    assert not hasattr(model.hstu_layers[0], "residual_scalar")
+
+
+def test_rezero_switch_starts_each_layer_as_a_pass_through():
+    model = HSTU(
+        NUM_ITEMS, 9, dropout_rate=0.0, embedding_dim=16, num_blocks=2, num_heads=2, residual_gate="rezero"
+    ).eval()
+    layer = model.hstu_layers[0]
+    x = torch.randn(2, 8, 16)
+    mask = torch.triu(torch.ones(8, 8, dtype=torch.bool), diagonal=1).expand(2, 1, 8, 8)
+    with torch.no_grad():
+        assert torch.equal(layer(x, mask=mask), x)

@@ -32,6 +32,18 @@ def set_seed(seed: int, deterministic: bool = False):
         torch.use_deterministic_algorithms(True)
 
 
+def set_tf32(enabled: bool):
+    """Let CUDA matrix multiplies and convolutions use TF32 on Ampere and newer GPUs (the A10 is one).
+
+    TF32 keeps float32's range but rounds the inputs of each multiply to 10 mantissa bits. On the
+    A10 its peak throughput is about twice float32's, and results change only in their last digits.
+    Meta's HSTU configs turn it on (`enable_tf32 = True`); nanoSASRec's ML-20M runs from v7 on do
+    too, so they compare like for like (DETAILS.md). No effect on CPU or Apple GPUs.
+    """
+    torch.backends.cuda.matmul.allow_tf32 = enabled
+    torch.backends.cudnn.allow_tf32 = enabled
+
+
 def get_git_sha() -> str:
     """Get current git SHA for experiment tracking."""
     try:

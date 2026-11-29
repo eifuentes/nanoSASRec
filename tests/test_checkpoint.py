@@ -12,7 +12,7 @@ import torch
 from sasrec import checkpoint
 
 REPO = Path(__file__).resolve().parent.parent
-SCRIPTS = ["train_v4.py", "train_v6.py", "train_v7.py", "train_v8.py", "train_v9.py", "train_v10.py", "train_v11.py"]
+SCRIPTS = ["train_v4.py", "train_v6.py", "train_v7.py", "train_v8.py", "train_v9.py", "train_v11.py"]
 
 
 def test_resume_restores_every_rng_stream(tmp_path):

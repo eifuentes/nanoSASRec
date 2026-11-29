@@ -10,7 +10,7 @@ Architecture is identical to v1-v3 with these refinements:
     - Configurable feed-forward network hidden dim and activation function
     - Attention weight dropout (standard in Transformer implementations, e.g. tensor2tensor)
     - Residual gates, ReZero (Bachlechner et al. 2020) so far, for stable depth scaling (v6)
-    - Relative position bias (Raffel et al. 2020, Zhai et al. 2024) with log-bucketed distances
+    - Relative position and time bias (Raffel et al. 2020, Zhai et al. 2024), see bias.py (v7)
 """
 
 import math
@@ -19,13 +19,7 @@ from typing import Literal, Optional
 import torch
 import torch.nn as nn
 
-# Relative bias bucket settings. Both come from T5 (Raffel et al. 2020), a language model;
-# no recommendation paper we know of tuned them. Issues #37 and #38 try other layouts.
-# Half the buckets are exact (distances 0-15), the other half are log-spaced.
-NUM_BIAS_BUCKETS = 32
-# Time gaps are in seconds. The log buckets stretch toward this cap, but because bucket
-# indices round down, the last bucket starts at about 14.2 days, not 30.
-MAX_TIME_GAP = 86400 * 30
+from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
 
 
 def init_weights(module: nn.Module, embedding_dim: int):
@@ -48,96 +42,6 @@ def init_weights(module: nn.Module, embedding_dim: int):
     elif isinstance(module, nn.LayerNorm):
         nn.init.ones_(module.weight)
         nn.init.zeros_(module.bias)
-
-
-def bucket_relative_positions(
-    relative_positions: torch.Tensor, max_distance: int, num_buckets: int = NUM_BIAS_BUCKETS
-) -> torch.Tensor:
-    """Convert relative position distances to bucket indices.
-
-    First half of buckets are linear (one per distance for fine-grained recency).
-    Second half are logarithmically spaced (coarse for distant items), up to
-    max_distance, the largest distance the model will see (max_seq_len - 2).
-    """
-    # with num_buckets=32, this is 16.
-    # Distances 0-15 each get their own dedicated bucket.
-    # Distance 0 → bucket 0, distance 1 → bucket 1, ..., distance 15 → bucket 15
-    max_exact = num_buckets // 2
-    # guard for short sequences where max_distance is less than max_exact
-    max_distance = max(max_distance, max_exact + 1)
-    # only care about non-negative distances (causal: i attends to j where j <= i)
-    # negative distances mean "future positions" which causal masking blocks anyway.
-    # clamp them to 0 so we don't get negative indices or log-of-negative errors.
-    # example: the matrix [[0,-1,-2],[1,0,-1],[2,1,0]] becomes [[0,0,0],[1,0,0],[2,1,0]]
-    relative_positions = relative_positions.clamp(min=0)
-    # small distances: linear bucket (one per distance)
-    # create boolean mask.
-    # True wherever the distance is small enough for a linear bucket.
-    is_small = relative_positions < max_exact
-    # avoid log(0) in the computation even though torch.where won't select it
-    safe_positions = relative_positions.clamp(min=1)
-    # large distances: logarithmic bucket
-    log_buckets = (
-        max_exact
-        + (  # offset past the linear buckets
-            # normalize distances relative to where the log region starts
-            # then applies a log transform
-            torch.log(safe_positions.float() / max_exact)
-            # normalize so that max_distance maps to 1.0
-            / math.log(max_distance / max_exact)
-            # scale to fill the remaining N buckets
-            * (num_buckets - max_exact)
-        ).long()
-    )
-    # caps at num_buckets - 1 (the last valid bucket index)
-    log_buckets = log_buckets.clamp(max=num_buckets - 1)
-    # selects linear where small, log where large
-    buckets = torch.where(is_small, relative_positions, log_buckets)
-    return buckets
-
-
-def bucket_temporal_distances(
-    relative_timestamps: torch.Tensor, num_buckets: int = NUM_BIAS_BUCKETS, max_timedelta: int = MAX_TIME_GAP
-) -> torch.Tensor:
-    """Convert relative timestamp timedeltas (seconds) to bucket indices.
-
-    First half of buckets are linear (one per timedelta for fine-grained recency).
-    Second half are logarithmically spaced (coarse for larger timedeltas). Every gap
-    from about 14 days up (see MAX_TIME_GAP) shares the last bucket.
-    """
-    # with num_buckets=32, this is 16.
-    # Gaps of 0-15 seconds each get their own dedicated bucket.
-    # 0 s → bucket 0, 1 s → bucket 1, ..., 15 s → bucket 15
-    max_exact = num_buckets // 2
-    # only care about non-negative timedeltas (causal: i attends to j where j <= i)
-    # negative timedeltas mean "future timestamps" which causal masking blocks anyway.
-    # clamp them to 0 so we don't get negative indices or log-of-negative errors.
-    # example: the matrix [[0,-1,-2],[1,0,-1],[2,1,0]] becomes [[0,0,0],[1,0,0],[2,1,0]]
-    relative_timedelta = relative_timestamps.clamp(min=0)
-    # small timedeltas: linear bucket (one per timedelta)
-    # create boolean mask.
-    # True wherever the timedelta is small enough for a linear bucket.
-    is_small = relative_timedelta < max_exact
-    # avoid log(0) in the computation even though torch.where won't select it
-    safe_positions = relative_timedelta.clamp(min=1)
-    # large timedeltas: logarithmic bucket
-    log_buckets = (
-        max_exact
-        + (  # offset past the linear buckets
-            # normalize timedeltas relative to where the log region starts
-            # then applies a log transform
-            torch.log(safe_positions.float() / max_exact)
-            # normalize so that max_timedelta maps to 1.0
-            / math.log(max_timedelta / max_exact)
-            # scale to fill the remaining N buckets
-            * (num_buckets - max_exact)
-        ).long()
-    )
-    # caps at num_buckets - 1 (the last valid bucket index)
-    log_buckets = log_buckets.clamp(max=num_buckets - 1)
-    # selects linear where small, log where large
-    buckets = torch.where(is_small, relative_timedelta, log_buckets)
-    return buckets
 
 
 class SelfAttention(nn.Module):
@@ -324,35 +228,36 @@ class SASRec(nn.Module):
         ffn_dim: Optional[int] = None,
         ffn_activation: Literal["relu", "gelu"] = "relu",
         residual_gate: Literal["none", "rezero", "ligr"] = "none",
-        relative_bias: bool = False,
-        num_relative_bias_buckets: int = NUM_BIAS_BUCKETS,
+        abs_pos_emb: bool = True,
+        rel_pos_bias: PositionBias = "none",
+        rel_time_bias: TimeBias = "none",
     ):
 
         super().__init__()
 
         # arguments
-        self.use_relative_bias = relative_bias
-        self.num_relative_bias_buckets = num_relative_bias_buckets
+        self.abs_pos_emb = abs_pos_emb
+        self.rel_time_bias = rel_time_bias
 
         # setup item and position embeddings tables to convert integers to dense vectors
         # +1 because item IDs are 1-indexed and index 0 is reserved for padding
         self.item_embedding_table = nn.Embedding(
             num_embeddings=num_items + 1, embedding_dim=embedding_dim, padding_idx=0
         )
-        # determine bias embedding table types
-        if self.use_relative_bias:
-            self.position_bias_embedding_table = nn.Embedding(
-                num_embeddings=num_relative_bias_buckets, embedding_dim=num_heads
-            )
-            # Separate embedding table for temporal biases, learns how time gaps
-            # between interactions affect attention. Items consumed minutes apart
-            # (same session) get different bias than items months apart (behavior drift).
-            self.temporal_bias_embedding_table = nn.Embedding(
-                num_embeddings=num_relative_bias_buckets, embedding_dim=num_heads
-            )
-        else:
+        # absolute position embeddings (v4-v6), one learned vector per slot, added to the item embeddings
+        if abs_pos_emb:
             # max_seq_len - 1 because the shifted input/target split reduces sequence length by 1
             self.position_embedding_table = nn.Embedding(num_embeddings=max_seq_len - 1, embedding_dim=embedding_dim)
+        # relative position and/or time bias (v7), added to the attention scores instead (see bias.py)
+        self.relative_bias = None
+        if rel_pos_bias != "none" or rel_time_bias != "none":
+            self.relative_bias = RelativeAttentionBias(
+                max_seq_len=max_seq_len,
+                num_heads=num_heads,
+                position_bias=rel_pos_bias,
+                time_bias=rel_time_bias,
+                per_head=True,
+            )
         self.dropout_embedding = nn.Dropout(p=dropout_rate)
         self.final_norm = nn.LayerNorm(embedding_dim)
         # Build attention blocks
@@ -376,53 +281,13 @@ class SASRec(nn.Module):
         # NOTE: do not need to add other 2 dimensions to `ones`` creation due to broadcasting in masked_fill later
         mask = torch.triu(torch.ones((max_seq_len - 1, max_seq_len - 1)), diagonal=1).bool()
         self.register_buffer("causal_mask", mask)
-        if self.use_relative_bias:
-            # Bucket the distance between every query and key position once, here, rather than
-            # in every forward pass. Distance i - j counts how many steps back key j is from query i.
-            # persistent=False keeps it out of saved checkpoints, since it can always be rebuilt.
-            positions = torch.arange(max_seq_len - 1)
-            distances = positions.unsqueeze(1) - positions.unsqueeze(0)  # (max_seq_len - 1, max_seq_len - 1)
-            # the farthest a key can be from its query is max_seq_len - 2 steps
-            buckets = bucket_relative_positions(distances, max_seq_len - 2, num_relative_bias_buckets)
-            self.register_buffer("position_buckets", buckets, persistent=False)
 
     def forward(self, x: torch.Tensor, timestamps: Optional[torch.Tensor] = None) -> torch.Tensor:
         batch_size, seq_len = x.size()
         # convert item IDs to dense vectors
-        item_embeddings = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
+        x = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
 
-        if self.use_relative_bias:
-            # calculate relative position and temporal biases to use later
-            # every (query, key) distance was bucketed once in __init__, so just slice
-            relative_position_buckets = self.position_buckets[:seq_len, :seq_len]  # (seq_len, seq_len)
-            position_biases = self.position_bias_embedding_table(
-                relative_position_buckets
-            )  # (seq_len, seq_len, num_heads)
-            # required permutation so attention scores are compatible
-            # permute from (seq_len, seq_len, num_heads) to (1, num_heads, seq_len, seq_len)
-            # to broadcast with attn_scores shape (batch_size, num_heads, seq_len, seq_len)
-            position_biases = position_biases.permute(2, 0, 1).unsqueeze(0)  # (1, num_heads, seq_len, seq_len)
-            # adds temporal timestamp biases to position biases in similar fashion
-            if timestamps is not None:
-                # Compute pairwise time differences between all positions in the sequence.
-                # Unlike positional distances (same for all users), temporal distances are
-                # per-user since each user has different interaction timestamps.
-                # Shape is (batch_size, seq, seq) not (seq, seq) — each user gets unique biases.
-                time_deltas = timestamps.unsqueeze(2) - timestamps.unsqueeze(1)  # (batch_size, seq_len, seq_len)
-                time_buckets = bucket_temporal_distances(time_deltas, num_buckets=self.num_relative_bias_buckets)
-                temporal_biases = self.temporal_bias_embedding_table(time_buckets)
-                # NOTE: temporal bias is (batch_size, num_heads, seq_len, seq_len)
-                # not (1, num_heads, seq_len, seq_len) because each user has different timestamps.
-                temporal_biases = temporal_biases.permute(0, 3, 1, 2)  # (batch_size, num_heads, seq_len, seq_len)
-                position_biases = position_biases + temporal_biases  # broadcast: (1,h,s,s) + (b,h,s,s)
-            # input is simply the item embeddings
-            x = item_embeddings
-            # apply dropout
-            x = self.dropout_embedding(x)
-            # process through entire module list of attention blocks with position biases
-            for attn_block in self.attn_blocks:
-                x = attn_block(x, mask=self.causal_mask, bias=position_biases)  # (batch_size, seq_len, embedding_dim)
-        else:
+        if self.abs_pos_emb:
             # convert item positions to dense vectors
             # NOTE: Reversed positional indexing (Huang 2025, arxiv: 2504.09596):
             # With forward indexing e.g. a 5-item user predicts from position 4 while a
@@ -433,11 +298,20 @@ class SASRec(nn.Module):
             positions = torch.arange(seq_len - 1, -1, -1, device=x.device)
             position_embeddings = self.position_embedding_table(positions)  # (seq_len, embedding_dim)
             # add them together
-            x = item_embeddings + position_embeddings  # automatic broadcast
-            # apply dropout
-            x = self.dropout_embedding(x)
-            # process through entire module list of attention blocks
-            for attn_block in self.attn_blocks:
-                x = attn_block(x, mask=self.causal_mask)  # (batch_size, seq_len, embedding_dim)
+            x = x + position_embeddings  # automatic broadcast
+        # apply dropout
+        x = self.dropout_embedding(x)
+
+        # relative bias for every (query, key) pair, computed once and shared by every block
+        bias = None
+        if self.relative_bias is not None:
+            time_buckets = None
+            if self.rel_time_bias != "none" and timestamps is not None:
+                time_buckets = bucket_time(time_gaps(timestamps), self.rel_time_bias)  # (batch_size, seq_len, seq_len)
+            bias = self.relative_bias(seq_len, time_buckets)
+
+        # process through entire module list of attention blocks
+        for attn_block in self.attn_blocks:
+            x = attn_block(x, mask=self.causal_mask, bias=bias)  # (batch_size, seq_len, embedding_dim)
         # final layer normalization since attention ends in residual add
         return self.final_norm(x)  # (batch_size, seq_len, embedding_dim)

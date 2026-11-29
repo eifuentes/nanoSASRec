@@ -21,7 +21,8 @@ MODELS = {
         num_blocks=2,
         num_heads=2,
         residual_gate="rezero",
-        relative_bias=True,
+        position_bias=True,
+        time_bias=True,
     ),
     "hstu": lambda: HSTU(NUM_ITEMS, MAX_LEN, dropout_rate=0.0, embedding_dim=16, num_blocks=2, num_heads=2),
 }
@@ -79,7 +80,7 @@ def test_position_buckets_are_exact_up_to_15_then_log_spaced():
 @pytest.mark.parametrize("model_class", [SASRec, HSTU])
 def test_models_bucket_positions_once_up_front(model_class):
     # max_len 200, as in training: distances reach 198, so the log buckets are used too
-    kwargs = {"relative_bias": True} if model_class is SASRec else {}
+    kwargs = {"position_bias": True, "time_bias": True} if model_class is SASRec else {}
     model = model_class(NUM_ITEMS, 200, dropout_rate=0.0, embedding_dim=16, num_blocks=1, num_heads=2, **kwargs)
     positions = torch.arange(199)
     expected = bucket_relative_positions(positions.unsqueeze(1) - positions.unsqueeze(0), max_distance=198)
@@ -186,3 +187,57 @@ def test_v4_model_cannot_see_the_future(wiring):
     assert out.shape == (2, SEQ_LEN, 16)
     assert torch.allclose(out[:, :-1], out_changed[:, :-1], atol=1e-6)
     assert not torch.allclose(out[:, -1], out_changed[:, -1])
+
+
+def _relbias_sasrec(position_bias, time_bias):
+    return SASRec(
+        NUM_ITEMS,
+        MAX_LEN,
+        dropout_rate=0.0,
+        embedding_dim=16,
+        num_blocks=2,
+        num_heads=2,
+        residual_gate="rezero",
+        position_bias=position_bias,
+        time_bias=time_bias,
+    ).eval()
+
+
+@pytest.mark.parametrize("position_bias, time_bias", [(True, False), (False, True)])
+def test_position_and_time_bias_switch_independently(position_bias, time_bias):
+    # v7 can turn each relative bias off on its own (Guo et al., 2024 ablate them separately).
+    both = _relbias_sasrec(position_bias=True, time_bias=True)
+    # Re-draw every weight so no branch starts at zero (ReZero init would hide the biases)
+    torch.manual_seed(1)
+    for p in both.parameters():
+        p.data.normal_(0, 0.5)
+    one = _relbias_sasrec(position_bias, time_bias)
+    assert hasattr(one, "position_bias_embedding_table") == position_bias
+    assert hasattr(one, "temporal_bias_embedding_table") == time_bias
+    assert not hasattr(one, "position_embedding_table")  # still relative, not absolute positions
+    # Same weights, minus the table that was switched off
+    missing, unexpected = one.load_state_dict(both.state_dict(), strict=False)
+    assert missing == []
+    assert unexpected == [
+        "temporal_bias_embedding_table.weight" if position_bias else "position_bias_embedding_table.weight"
+    ]
+
+    items, timestamps = _inputs()
+    with torch.no_grad():
+        out_both = both(items, timestamps)
+        out_one = one(items, timestamps)
+        # the switched-off bias no longer contributes
+        assert not torch.allclose(out_both, out_one)
+        if position_bias:
+            # position only: timestamps are ignored
+            assert torch.allclose(out_one, one(items, timestamps * 7 + 3))
+        else:
+            # time only: the output depends on the timestamps
+            assert not torch.allclose(out_one, one(items, timestamps * 7 + 3))
+
+
+def test_no_relative_bias_falls_back_to_absolute_positions():
+    model = _relbias_sasrec(position_bias=False, time_bias=False)
+    assert hasattr(model, "position_embedding_table")
+    assert not hasattr(model, "position_bias_embedding_table")
+    assert not hasattr(model, "temporal_bias_embedding_table")

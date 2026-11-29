@@ -47,9 +47,9 @@ A hand-picked test user, scored by v4 on ML-1M. The model never trains on the gr
 |------|-------------|---------|-------------|
 | `train_v1.py` | Vanilla SASRec + BCE loss | ML-1M | BCE overconfidence problem |
 | `train_v2.py` | Sampled softmax loss | ML-1M | Competition between candidates fixes ranking |
-| `train_v3.py` | gBCE loss + calibration | ML-1M | Calibration needs 2× the epochs; sampled softmax still ranks better |
+| `train_v3.py` | gBCE loss + calibration | ML-1M | Calibration needs 2x the epochs; sampled softmax still ranks better |
 | `train_v4.py` | Init, reversed positions, dropout, full-catalog eval, block-wiring flags | ML-1M | Implementation details add +12% NDCG on sampled validation |
-| `train_v5.sh` | Depth sweep (2/4/8/16 blocks) | ML-20M | Depth pays off with diminishing returns, but only with pre-LN blocks; a widely copied wiring fails to train from 8 blocks |
+| `train_v5.sh` | Depth and block-wiring ablation (2/4/8/16 blocks) | ML-20M | Depth helps with pre-LN blocks; the original code's wiring fails to train from 8 blocks |
 | `train_v6.py` | Gated residuals (ReZero) | ML-20M | 8 blocks with ReZero match 16 blocks without it |
 | `train_v7.py` | Relative position + temporal bias | ML-20M | Best model in the repo on ML-20M |
 | `train_v8.py` | SiLU + gating (HSTU) | ML-20M | Not a clear win at ML-20M's scale |
@@ -82,7 +82,7 @@ Each history is split leave-one-out: the last item is the test target, the one b
 
 Full-catalog evaluation on ML-20M (dim=256, 8 heads, one A10 GPU): every model ranks the ground truth against all 26,744 items, not a sampled subset. HR@10 and NDCG@10 are explained in [Reading the Metrics](CURRICULUM.md#reading-the-metrics).
 
-**Compare rows at the same number of epochs.** Every version was run for 50 epochs and was still improving there. Five were also run for 100 epochs, the budget eSASRec uses. Running every version at 100 epochs and 3 seeds is [#25](https://github.com/eifuentes/nanoSASRec/issues/25).
+**Compare rows at the same number of epochs.** Every version was run for 50 epochs and was still improving there. Five were also run for 100 epochs, the budget eSASRec uses.
 
 | Version | What changed | Epochs | HR@10 | NDCG@10 |
 |---------|-------------|--------|-------|---------|
@@ -105,47 +105,34 @@ The ± rows are the mean and standard deviation over seeds 42, 43 and 44 (`--see
 
 Published results on the full 26,744-item ML-20M catalog:
 
-| Method | Split | Numbers from | HR@10 | NDCG@10 |
-|--------|-------|--------------|-------|---------|
-| **v7 (8 blocks, 100 epochs)** | same as ours | [this repo](#benchmarks) | **0.3473 ± 0.0013** | **0.2098 ± 0.0005** |
-| eSASRec (4 blocks) | same as ours | [eSASRec paper](PAPERS.md#esasrec-2025) | 0.3289 | 0.1966 |
-| eSASRec (8 blocks) | same as ours | [eSASRec paper](PAPERS.md#esasrec-2025) | 0.3457 | 0.2107 |
-| HSTU (8 blocks) | same as ours | [eSASRec paper, re-run](PAPERS.md#esasrec-2025) | 0.3464 | 0.2040 |
-| FuXi-α (8 blocks) | same as ours | [eSASRec paper, re-run](PAPERS.md#esasrec-2025) | 0.3468 | 0.2043 |
-| SASRec | HSTU's | [HSTU paper](PAPERS.md#the-bridge-to-hstu-2022-2024) | 0.2889 | 0.1621 |
-| HSTU (4 blocks) | HSTU's | [HSTU paper](PAPERS.md#the-bridge-to-hstu-2022-2024) | 0.3273 | 0.1895 |
-| HSTU-large (16 blocks) | HSTU's | [HSTU paper](PAPERS.md#the-bridge-to-hstu-2022-2024) | 0.3556 | 0.2098 |
+| Method | Tied timestamps | Source | HR@10 | NDCG@10 |
+|--------|-----------------|--------|-------|---------|
+| **v7 (8 blocks, 100 epochs)** | file order | this repo | **0.3473 ± 0.0013** | **0.2098 ± 0.0005** |
+| eSASRec (4 blocks) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3289 | 0.1966 |
+| eSASRec (8 blocks) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3457 | 0.2107 |
+| HSTU (8 blocks, re-run) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3464 | 0.2040 |
+| FuXi-α (8 blocks, re-run) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3468 | 0.2043 |
+| SASRec | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu-2022-2024) | 0.2889 | 0.1621 |
+| HSTU (4 blocks) | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu-2022-2024) | 0.3273 | 0.1895 |
+| HSTU-large (16 blocks) | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu-2022-2024) | 0.3556 | 0.2098 |
 
-The rows on our split are the closest comparison: same split, same full-catalog ranking. HSTU's split orders tied timestamps differently, which changes about 25% of the test targets, so those rows aren't directly comparable.
+All rows use the same leave-one-out split, except for how they order interactions that share a timestamp. Ours and eSASRec's keep the order of the source file. HSTU's preprocessing reorders them, which changes about 25% of the test targets, so the reordered rows aren't directly comparable.
 
-At 100 epochs, v7 ties eSASRec and the re-run HSTU and FuXi-α. Its HR@10 is 0.1 to 0.2 points higher, about one standard deviation across seeds, so it's a tie, not a win. Our best HSTU, v9, stays 0.4 points of HR@10 behind the re-run HSTU. Our HSTU still differs from Meta's code in a few places, and [#30](https://github.com/eifuentes/nanoSASRec/issues/30) tests which ones matter.
+At 100 epochs, v7 ties eSASRec and the re-run HSTU and FuXi-α. Its HR@10 is 0.1 to 0.2 points higher, about one standard deviation across seeds, so it's a tie, not a win. Our best HSTU, v9, stays 0.4 points of HR@10 behind the re-run HSTU.
 
-### Reproducing these numbers
+### Reproducibility
 
-Every ML-20M script starts from the same recipe:
+Every ML-20M version trains with the same settings, which are the defaults in `train_v6.py` to `train_v10.py`:
 
-| Setting | Value |
-|---------|-------|
-| Embedding size / blocks / heads | 256 / 8 / 8 (`--dim`, `--blocks`, `--heads`) |
-| Sequence length / batch size | 200 / 128 (`--max-len`, `--batch-size`) |
-| Loss | Sampled softmax, 512 random negatives per user (`--num-negatives`) |
-| Optimizer | Adam, learning rate 1e-3 (constant), betas (0.9, 0.98) |
-| Dropout | 0.2 |
-| Budget | 50 epochs, seed 42 (`--epochs`, `--seed`) |
-| v7 adds | ReZero (`--residual-gate rezero`) and relative position + time bias (`--rel-bias`), both on by default |
+```
+--dim 256 --blocks 8 --heads 8      # embedding size, attention blocks, heads
+--max-len 200 --batch-size 128
+--dropout 0.2 --lr 1e-3             # Adam with betas (0.9, 0.98), constant learning rate
+--num-negatives 512                 # sampled softmax, random negatives per user
+--epochs 50 --seed 42
+```
 
-Each row above is one command (add `--device cuda`, or run it on Modal with `remote.py`):
-
-| Row | Command |
-|-----|---------|
-| v5, all four depths | `bash train_v5.sh cuda` (also runs v5's block-wiring comparison) |
-| v5, one depth | `uv run python train_v4.py --dataset ml-20m --dim 256 --heads 8 --num-negatives 512 --epochs 50 --eval-every 10 --blocks 8` |
-| v6 to v10 | `uv run python train_v6.py`, and the same for `train_v7.py` to `train_v10.py` |
-| v7 and v9, three seeds | add `--seed 42`, `--seed 43` and `--seed 44` |
-| 100 epochs | add `--epochs 100`. A finished 50-epoch run resumes from its checkpoint instead of starting over. |
-| v7 with eSASRec's settings ([result](CURRICULUM.md#v7-relative-position--temporal-bias)) | `uv run python train_v7.py --ffn-dim 1024 --heads 16 --num-negatives 256 --epochs 100` |
-
-See [CURRICULUM.md](CURRICULUM.md) for the full analysis from v1 to v10.
+From v6 on, every residual branch has a ReZero gate, and from v7 on, attention adds relative position and time bias. In v6 and v7 they are flags that default to on (`--residual-gate rezero`, plus `--rel-bias` in v7); v8-v10 always use them. Add `--seed 43` and `--seed 44` for the other seeds, and `--epochs 100` for 100 epochs: a finished 50-epoch run resumes from its checkpoint. Each version's full command, including the v5 sweep, is under **Run** in [CURRICULUM.md](CURRICULUM.md).
 
 ## Papers
 

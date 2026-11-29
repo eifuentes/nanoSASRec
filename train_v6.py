@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 import torch
 from torch.optim import Adam
 
-from sasrec import checkpoint, get_git_sha, set_seed
+from sasrec import checkpoint, get_git_sha, set_seed, set_tf32
 from sasrec.dataset import load_data, load_item_titles, sample_batch
 from sasrec.evaluate import demo, evaluate
 from sasrec.model import SASRec
@@ -67,6 +67,12 @@ def main():
     parser.add_argument("--device", type=str, default="cpu", help="Device to run computation")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
     parser.add_argument(
+        "--tf32",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use TF32 matrix multiplies on CUDA, as Meta's HSTU configs do (DETAILS.md)",
+    )
+    parser.add_argument(
         "--checkpoint-dir", type=str, default="checkpoints", help="Root directory for resumable checkpoints"
     )
     parser.add_argument(
@@ -82,6 +88,7 @@ def main():
 
     # set seed across python, numpy, and torch
     set_seed(args.seed)
+    set_tf32(args.tf32)
 
     # Determine device
     device = torch.device(args.device)

@@ -1,5 +1,6 @@
 """Tests that v8+'s HSTU layer (sasrec/model/hstu.py) follows Meta's research code."""
 
+import pytest
 import torch
 import torch.nn.functional as F
 
@@ -99,3 +100,28 @@ def test_rezero_switch_starts_each_layer_as_a_pass_through():
     mask = torch.triu(torch.ones(8, 8, dtype=torch.bool), diagonal=1).expand(2, 1, 8, 8)
     with torch.no_grad():
         assert torch.equal(layer(x, mask=mask), x)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"residual_gate": "rezero"},
+        {"init": "sasrec"},
+        {"dropout_placement": "sasrec"},
+        {"norm_affine": True},
+        {"input_norm": False},
+        {"abs_pos_emb": False},
+        {"attn_length_norm": False},
+        {"bias_per_head": True},
+        {"bias_per_layer": False},
+        {"phi1": "swish-layernorm"},
+    ],
+    ids=lambda change: "-".join(f"{k}={v}" for k, v in change.items()),
+)
+def test_each_single_change_from_metas_layer_builds_and_runs(change):
+    # v8's leave-one-out ablations flip one detail at a time, so each one must work on its own
+    torch.manual_seed(0)
+    model = HSTU(NUM_ITEMS, 9, dropout_rate=0.1, embedding_dim=16, num_blocks=2, num_heads=2, **change)
+    items = torch.randint(1, NUM_ITEMS + 1, (2, 8))
+    timestamps = torch.cumsum(torch.randint(0, 100_000, (2, 8)), dim=1)
+    model(items, timestamps).sum().backward()

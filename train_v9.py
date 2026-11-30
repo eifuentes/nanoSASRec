@@ -53,6 +53,13 @@ def main():
         action="store_true",
         help="Give the layer's LayerNorms a learned scale and shift (Meta's have none)",
     )
+    parser.add_argument(
+        "--phi1",
+        type=str,
+        default="silu",
+        choices=["silu", "swish-layernorm"],
+        help="silu: Meta's φ1. swish-layernorm: h * sigmoid(LayerNorm(h)), nanoSASRec v0.3's φ1",
+    )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
     parser.add_argument("--epochs", type=int, default=50, help="Number of epochs for training")
     parser.add_argument(
@@ -136,6 +143,7 @@ def main():
         num_blocks=args.blocks,
         num_heads=args.heads,
         norm_affine=args.norm_affine,
+        phi1=args.phi1,
         # with L2 normalization the output is normalized anyway, so no final LayerNorm (Meta's code)
         final_norm=not args.l2_norm,
     )

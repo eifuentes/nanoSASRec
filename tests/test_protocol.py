@@ -66,3 +66,14 @@ def test_evaluate_ranks_against_full_catalog_and_masks_history():
         assert math.isclose(ndcg, 1 / math.log2(2 + 2))
         # same ranking, but rank 2 falls outside the top 2
         assert evaluate(model, **split, **{**kwargs, "topk": 2}, mode="test") == (0.0, 0.0)
+
+
+def test_evaluate_scores_a_nan_model_as_a_miss():
+    # A model that diverged outputs NaN. Every comparison with NaN is False, so counting
+    # "items that score higher" would rank its targets first and report HR@10 = 1.
+    model = FixedScoreModel([float("nan")] * 6)
+    split = dict(user_train={1: [1, 2]}, user_valid={1: [3]}, user_test={1: [4]}, num_users=1)
+    kwargs = dict(num_items=6, max_len=5, device=torch.device("cpu"), topk=3)
+    with torch.no_grad():
+        assert evaluate(model, **split, **kwargs, mode="valid") == (0.0, 0.0)
+        assert evaluate(model, **split, **kwargs, mode="test") == (0.0, 0.0)

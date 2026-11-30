@@ -526,7 +526,9 @@ def evaluate(
         # Rank of the ground truth = how many items score strictly higher than it
         gt_indices = torch.tensor(batch_gts, dtype=torch.long, device=device) - 1  # item id -> column
         gt_scores = scores_batch[torch.arange(end - start, device=device), gt_indices]  # (batch_size,)
-        ranks = (scores_batch > gt_scores.unsqueeze(1)).sum(dim=1)  # (batch_size,)
+        # Written as "not <=" so a NaN score counts as higher: a model whose scores are NaN
+        # ranks its targets last instead of first
+        ranks = (~(scores_batch <= gt_scores.unsqueeze(1))).sum(dim=1)  # (batch_size,)
 
         # Convert ranks to metrics
         for rank in ranks.cpu().tolist():

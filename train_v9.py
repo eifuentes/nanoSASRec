@@ -48,6 +48,11 @@ def main():
     parser.add_argument("--dim", type=int, default=256, help="Embedding dimension size")
     parser.add_argument("--blocks", type=int, default=8, help="Number of attention blocks")
     parser.add_argument("--heads", type=int, default=8, help="Number of attention heads")
+    parser.add_argument(
+        "--norm-affine",
+        action="store_true",
+        help="Give the layer's LayerNorms a learned scale and shift (Meta's have none)",
+    )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
     parser.add_argument("--epochs", type=int, default=50, help="Number of epochs for training")
     parser.add_argument(
@@ -130,6 +135,7 @@ def main():
         embedding_dim=args.dim,
         num_blocks=args.blocks,
         num_heads=args.heads,
+        norm_affine=args.norm_affine,
         # with L2 normalization the output is normalized anyway, so no final LayerNorm (Meta's code)
         final_norm=not args.l2_norm,
     )

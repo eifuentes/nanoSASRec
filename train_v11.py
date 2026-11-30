@@ -138,8 +138,8 @@ def main():
 
     # Resume from this run's latest checkpoint, if there is one (e.g. after Modal preempts the container).
     # Same arguments -> same run directory, so re-running the same command continues where it left off.
-    run_checkpoint_dir = checkpoint.run_dir(args.checkpoint_dir, parser.prog, args)
-    start_epoch = checkpoint.resume(run_checkpoint_dir, model, optimizer)
+    run_checkpoint_dir = checkpoint.run_dir(args.checkpoint_dir, parser, args)
+    start_epoch = checkpoint.resume(run_checkpoint_dir, model, optimizer, args)
 
     # Training loop
     for epoch in range(start_epoch, args.epochs):

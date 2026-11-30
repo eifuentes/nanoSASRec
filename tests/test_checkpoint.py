@@ -1,5 +1,6 @@
 """Tests that a resumed training run matches one that was never interrupted."""
 
+import argparse
 import random
 import runpy
 import sys
@@ -28,6 +29,38 @@ def test_resume_restores_every_rng_stream(tmp_path):
     random.random(), np.random.rand(), torch.rand(1)
     assert checkpoint.resume(str(tmp_path), model, optimizer) == 1
     assert (random.random(), np.random.rand(), torch.rand(1).item()) == expected
+
+
+def _parser(**extra_flags):
+    parser = argparse.ArgumentParser(prog="train_vX.py")
+    parser.add_argument("--dataset", default="ml-1m")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--num-negatives", type=int, default=128)
+    for flag, default in extra_flags.items():
+        parser.add_argument(f"--{flag}", default=default)
+    return parser
+
+
+def test_new_flag_at_its_default_keeps_the_run_name():
+    before = _parser()
+    after = _parser(phi1="silu")  # a flag added to the script later
+    name = checkpoint.run_dir("ckpt", before, before.parse_args([]))
+    assert checkpoint.run_dir("ckpt", after, after.parse_args([])) == name
+    assert checkpoint.run_dir("ckpt", after, after.parse_args(["--phi1", "swish-layernorm"])) != name
+
+
+def test_resume_refuses_a_checkpoint_written_under_an_old_default(tmp_path):
+    # Defaults are left out of the run name, so changing one gives the new runs the old
+    # runs' name. Resuming must catch it instead of continuing the old run.
+    old, new = _parser(), _parser()
+    new.set_defaults(num_negatives=256)
+    assert checkpoint.run_dir("ckpt", old, old.parse_args([])) == checkpoint.run_dir("ckpt", new, new.parse_args([]))
+    model = torch.nn.Linear(2, 2)
+    optimizer = torch.optim.Adam(model.parameters())
+    checkpoint.save(str(tmp_path), 1, model, optimizer, old.parse_args([]))
+    with pytest.raises(ValueError, match="num_negatives: 128 -> 256"):
+        checkpoint.resume(str(tmp_path), model, optimizer, new.parse_args([]))
+    assert checkpoint.resume(str(tmp_path), model, optimizer, old.parse_args([])) == 1
 
 
 def _train(script, data_dir, checkpoint_dir, epochs, eval_every, monkeypatch, extra=()):

@@ -30,7 +30,7 @@ import math
 import os
 import random
 import subprocess
-from argparse import Namespace
+from argparse import ArgumentParser, Namespace
 from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional, Tuple
 
@@ -587,7 +587,8 @@ def demo(user, model, user_train, user_valid, user_test, num_items, max_len, dev
 # Checkpoints: save and resume training runs
 # ---------------------------------------------------------------------------
 # Each run keeps its checkpoints in its own directory, named from the training arguments
-# that change what the run computes. Re-running the same command finds that directory and
+# that change what the run computes and differ from their defaults, so adding a new flag
+# doesn't rename existing runs. Re-running the same command finds that directory and
 # continues from the latest checkpoint, after anything that kills the process: a crash,
 # Ctrl-C, an out-of-memory kill, or a cloud preemption. A checkpoint holds the model, the
 # optimizer, and the state of every random number generator training draws from, so a
@@ -607,13 +608,16 @@ ARGS_EXCLUDED_FROM_RUN_HASH = (
 )
 
 
-def checkpoint_run_dir(checkpoint_dir: str, script: str, args: Namespace) -> str:
+def checkpoint_run_dir(checkpoint_dir: str, parser: ArgumentParser, args: Namespace) -> str:
     """Directory for this run's checkpoints, e.g. checkpoints/train_v4-ml-20m-seed42-3f9a1c2e."""
-    config = {k: v for k, v in vars(args).items() if k not in ARGS_EXCLUDED_FROM_RUN_HASH}
+    # the arguments that change the weights and differ from their defaults
+    config = {
+        k: v for k, v in vars(args).items() if k not in ARGS_EXCLUDED_FROM_RUN_HASH and v != parser.get_default(k)
+    }
     # Keep the first 8 hex characters (32 bits) of the hash: short enough to read in a path,
     # and long enough that two different configurations practically never share one.
     digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
-    name = os.path.splitext(os.path.basename(script))[0]
+    name = os.path.splitext(os.path.basename(parser.prog))[0]
     return os.path.join(checkpoint_dir, f"{name}-{args.dataset}-seed{args.seed}-{digest}")
 
 
@@ -631,7 +635,7 @@ def save_checkpoint(directory: str, epoch: int, model: nn.Module, optimizer: tor
             "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
             "mps": torch.mps.get_rng_state() if torch.backends.mps.is_available() else None,
         },
-        "args": vars(args),  # for humans inspecting the file; not used on restore
+        "args": vars(args),  # resume_checkpoint() checks these against the current arguments
     }
     path = os.path.join(directory, f"epoch_{epoch:04d}.pt")
     # Write to a temporary file, then rename. A crash or preemption mid-write leaves
@@ -640,8 +644,13 @@ def save_checkpoint(directory: str, epoch: int, model: nn.Module, optimizer: tor
     os.replace(path + ".tmp", path)
 
 
-def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.Optimizer) -> int:
-    """Restore the latest checkpoint in `directory`, if any. Returns the number of completed epochs."""
+def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.Optimizer, args: Namespace) -> int:
+    """Restore the latest checkpoint in `directory`, if any. Returns the number of completed epochs.
+
+    First check that the checkpoint was written with the same arguments. The run name leaves
+    out arguments at their defaults, so a run written before a default changed has the same
+    name as a new run with the new default; this stops it resuming.
+    """
     for path in sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True):
         try:
             # weights_only=False because the RNG states include NumPy arrays and tuples.
@@ -650,6 +659,17 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
         except Exception as e:  # e.g. a file cut short by a crash outside the rename window
             print(f"WARNING: skipping unreadable checkpoint {path}: {e}")
             continue
+        changed = {
+            k: (state["args"][k], v)
+            for k, v in vars(args).items()
+            if k in state["args"] and k not in ARGS_EXCLUDED_FROM_RUN_HASH and state["args"][k] != v
+        }
+        if changed:
+            details = ", ".join(f"{k}: {old!r} -> {new!r}" for k, (old, new) in sorted(changed.items()))
+            raise ValueError(
+                f"{path} was saved with different arguments ({details}), probably because a default "
+                "changed. Delete its run directory or pass a new --checkpoint-dir to start fresh."
+            )
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])  # moves optimizer state to the parameters' device
         rng = state["rng"]
@@ -765,8 +785,8 @@ def main():
 
     # Resume from this run's latest checkpoint, if there is one (e.g. after Modal preempts the container).
     # Same arguments -> same run directory, so re-running the same command continues where it left off.
-    run_checkpoint_dir = checkpoint_run_dir(args.checkpoint_dir, parser.prog, args)
-    start_epoch = resume_checkpoint(run_checkpoint_dir, model, optimizer)
+    run_checkpoint_dir = checkpoint_run_dir(args.checkpoint_dir, parser, args)
+    start_epoch = resume_checkpoint(run_checkpoint_dir, model, optimizer, args)
 
     # Training loop
     for epoch in range(start_epoch, args.epochs):

@@ -5,9 +5,10 @@ v8's model, trained the way Meta's HSTU configs train it (sasrec/loss.py):
     - L2-normalize the outputs and the item embeddings, so scores are cosine similarities.
       This replaces v8's final LayerNorm, as in Meta's code.
     - Temperature 0.05: divide the logits by it, spreading cosine scores over [-20, 20]
-    - 128 negatives drawn fresh at every position from the whole catalog, not one set per
-      user that skips the user's history. Meta's and eSASRec's code both draw per position;
-      Zhai et al. (KDD 2023, ICML 2024) use 128 on ML-1M and ML-20M.
+    - 256 negatives drawn fresh at every position from the whole catalog, not one set per
+      user that skips the user's history. Meta's and eSASRec's code both draw per position.
+      Zhai et al. (KDD 2023, ICML 2024) use 128 on ML-1M and ML-20M; eSASRec uses 256,
+      which did better here (CURRICULUM v9).
     - Collision masking: a negative that happens to be the target is masked out of the
       softmax. With per-position negatives this actually happens.
 These pieces are tuned together, so CURRICULUM v9 also tries them one at a time.
@@ -70,7 +71,7 @@ def main():
         help="How negatives are drawn (sasrec/loss.py). user: one set per user, reused at every position, "
         "skipping the user's history. position: a fresh set at every position from the whole catalog",
     )
-    parser.add_argument("--num-negatives", type=int, default=128, help="Number of negatives to sample for training")
+    parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
     parser.add_argument(
         "--temperature", type=float, default=0.05, help="Divide the logits by this before the softmax (v9)"
     )

@@ -17,8 +17,8 @@ Compared with SASRec's block:
     - the input is item_embedding * sqrt(d) plus learned absolute positions, and the
       relative bias (bias.py) is learned per layer and shared across heads
 
-Every difference from nanoSASRec's earlier HSTU is an argument, so each one can be switched
-back on its own (CURRICULUM v8). The defaults are Meta's, except two choices nanoSASRec keeps:
+The differences from nanoSASRec's earlier HSTU that mattered are arguments, so each can be
+switched back on its own (CURRICULUM v8 also lists the ones that didn't). The defaults are Meta's, except two choices nanoSASRec keeps:
 the time bias measures from the query's own item, not the item being predicted (bias.py), and
 the model ends in a LayerNorm until v9 replaces it with L2 normalization.
 
@@ -54,9 +54,7 @@ class HSTULayer(nn.Module):
         relative_bias: Optional[RelativeAttentionBias] = None,
         input_norm: bool = True,
         residual_gate: Literal["none", "rezero"] = "none",
-        dropout_placement: Literal["hstu", "sasrec"] = "hstu",
         norm_affine: bool = False,
-        attn_length_norm: bool = True,
         phi1: Literal["silu", "swish-layernorm"] = "silu",
     ):
 
@@ -65,8 +63,6 @@ class HSTULayer(nn.Module):
         # hyper-parameters
         self.num_heads = num_heads
         self.residual_gate = residual_gate
-        self.dropout_placement = dropout_placement
-        self.attn_length_norm = attn_length_norm
         self.phi1 = phi1
 
         # LayerNorm on the block's input, so the projections never read the raw residual stream
@@ -82,7 +78,7 @@ class HSTULayer(nn.Module):
         if phi1 == "swish-layernorm":
             # nanoSASRec v0.3's φ1: h * sigmoid(LayerNorm(h)) over all four projections together
             self.uvqk_norm = nn.LayerNorm(4 * embedding_dim)
-        # this layer's own relative bias (Meta learns one per layer), or None to use a shared one
+        # this layer's own relative bias, shared by its heads, as in Meta's code (None for no bias)
         self.relative_bias = relative_bias
         # LayerNorm on the attention output: SiLU attention isn't normalized like softmax
         self.attn_norm = nn.LayerNorm(embedding_dim, eps=HSTU_NORM_EPS, elementwise_affine=norm_affine)
@@ -97,7 +93,6 @@ class HSTULayer(nn.Module):
         self,
         x: torch.Tensor,
         mask: torch.Tensor,
-        bias: Optional[torch.Tensor] = None,
         time_buckets: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """One HSTU layer.
@@ -106,8 +101,7 @@ class HSTULayer(nn.Module):
             x: (batch_size, seq_len, embedding_dim) residual stream
             mask: (batch_size, 1, seq_len, seq_len) True where a query may not attend to a key
                 (a future position, or padding)
-            bias: shared relative bias, broadcastable to (batch_size, num_heads, seq_len, seq_len)
-            time_buckets: (batch_size, seq_len, seq_len) bucketed time gaps, for this layer's own bias
+            time_buckets: (batch_size, seq_len, seq_len) bucketed time gaps, for the time bias
 
         Returns:
             (batch_size, seq_len, embedding_dim)
@@ -133,26 +127,20 @@ class HSTULayer(nn.Module):
         # affinity between every query and key position. No 1/sqrt(head_dim): SiLU doesn't saturate
         # the way softmax does, and the LayerNorm below rescales the output anyway
         attn_scores = torch.matmul(query, key.transpose(-2, -1))  # (batch_size, num_heads, seq_len, seq_len)
-        # relative position and time bias, this layer's own or the shared one
+        # relative position and time bias
         if self.relative_bias is not None:
-            bias = self.relative_bias(seq_len, time_buckets)
-        if bias is not None:
-            attn_scores = attn_scores + bias
+            attn_scores = attn_scores + self.relative_bias(seq_len, time_buckets)
 
         # SiLU self-gates each score: strong positive scores pass through, weak or negative
         # ones are pushed toward zero. Unlike softmax, the weights don't sum to 1, so the
         # model can attend strongly to several items at once.
         attn_weights = F.silu(attn_scores)
         # Meta divides by the sequence length n, a constant here (seq_len), to keep the sum of
-        # up to n weights in range. The LayerNorm after attention undoes a constant scale,
-        # so this may not matter (CURRICULUM v8).
-        if self.attn_length_norm:
-            attn_weights = attn_weights / seq_len
+        # up to n weights in range. The LayerNorm after attention undoes a constant scale, and
+        # leaving it out made no difference (CURRICULUM v8)
+        attn_weights = attn_weights / seq_len
         # zero out future and padding keys, so they add nothing to the weighted sum
         attn_weights = attn_weights.masked_fill(mask, 0.0)
-        if self.dropout_placement == "sasrec":
-            # nanoSASRec v0.3: dropout on the attention weights, as SASRec does
-            attn_weights = self.dropout(attn_weights)
 
         # weighted combination of each position's value, then merge the heads back
         attn = torch.matmul(attn_weights, value)  # (batch_size, num_heads, seq_len, head_dim)
@@ -160,12 +148,9 @@ class HSTULayer(nn.Module):
 
         # U(X) gating: multiply the normalized attention output by the gate, feature by feature
         y = gate * self.attn_norm(attn)  # (batch_size, seq_len, embedding_dim)
-        if self.dropout_placement == "hstu":
-            # Meta: dropout on the gated output, before the output projection
-            y = self.out_proj(self.dropout(y))
-        else:
-            # nanoSASRec v0.3: dropout after the output projection
-            y = self.dropout(self.out_proj(y))
+        # Meta: dropout on the gated output, before the output projection, and none on the
+        # attention weights
+        y = self.out_proj(self.dropout(y))
 
         # residual connection
         if self.residual_gate == "rezero":
@@ -184,15 +169,11 @@ class HSTU(nn.Module):
         num_heads: int = 1,
         rel_pos_bias: PositionBias = "per-distance",
         rel_time_bias: TimeBias = "log128",
-        bias_per_head: bool = False,
-        bias_per_layer: bool = True,
         abs_pos_emb: bool = True,
         input_norm: bool = True,
         init: Literal["hstu", "sasrec"] = "hstu",
         residual_gate: Literal["none", "rezero"] = "none",
-        dropout_placement: Literal["hstu", "sasrec"] = "hstu",
         norm_affine: bool = False,
-        attn_length_norm: bool = True,
         phi1: Literal["silu", "swish-layernorm"] = "silu",
         final_norm: bool = True,
     ):
@@ -214,7 +195,7 @@ class HSTU(nn.Module):
             self.position_embedding_table = nn.Embedding(num_embeddings=max_seq_len - 1, embedding_dim=embedding_dim)
         self.dropout_embedding = nn.Dropout(p=dropout_rate)
 
-        # relative bias: Meta gives every layer its own; bias_per_layer=False shares one
+        # relative bias: every layer learns its own, shared by its heads, as in Meta's code
         def make_bias() -> Optional[RelativeAttentionBias]:
             if rel_pos_bias == "none" and rel_time_bias == "none":
                 return None
@@ -223,10 +204,9 @@ class HSTU(nn.Module):
                 num_heads=num_heads,
                 position_bias=rel_pos_bias,
                 time_bias=rel_time_bias,
-                per_head=bias_per_head,
+                per_head=False,
             )
 
-        self.relative_bias = None if bias_per_layer else make_bias()
         self.hstu_layers = nn.ModuleList(
             [
                 HSTULayer(
@@ -234,12 +214,10 @@ class HSTU(nn.Module):
                     num_heads=num_heads,
                     dropout_rate=dropout_rate,
                     max_seq_len=max_seq_len,
-                    relative_bias=make_bias() if bias_per_layer else None,
+                    relative_bias=make_bias(),
                     input_norm=input_norm,
                     residual_gate=residual_gate,
-                    dropout_placement=dropout_placement,
                     norm_affine=norm_affine,
-                    attn_length_norm=attn_length_norm,
                     phi1=phi1,
                 )
                 for _ in range(num_blocks)
@@ -304,9 +282,7 @@ class HSTU(nn.Module):
         time_buckets = None
         if self.rel_time_bias != "none" and timestamps is not None:
             time_buckets = bucket_time(time_gaps(timestamps), self.rel_time_bias)  # (batch_size, seq_len, seq_len)
-        # one shared bias, or None when each layer computes its own
-        bias = self.relative_bias(seq_len, time_buckets) if self.relative_bias is not None else None
 
         for hstu_layer in self.hstu_layers:
-            h = hstu_layer(h, mask=mask, bias=bias, time_buckets=time_buckets)
+            h = hstu_layer(h, mask=mask, time_buckets=time_buckets)
         return self.final_norm(h)  # (batch_size, seq_len, embedding_dim)

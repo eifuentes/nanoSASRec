@@ -31,22 +31,18 @@ MODELS = {
     ),
     # v8: the HSTU layer as Meta writes it
     "hstu": lambda: HSTU(NUM_ITEMS, MAX_LEN, **SIZE),
-    # v8 with every detail switched back to nanoSASRec v0.3's HSTU
+    # v8 with every remaining flag switched back to nanoSASRec v0.3's HSTU
     "hstu_v0.3_details": lambda: HSTU(
         NUM_ITEMS,
         MAX_LEN,
         **SIZE,
         rel_pos_bias="bucket32",
         rel_time_bias="bucket32",
-        bias_per_head=True,
-        bias_per_layer=False,
         abs_pos_emb=False,
         input_norm=False,
         init="sasrec",
         residual_gate="rezero",
-        dropout_placement="sasrec",
         norm_affine=True,
-        attn_length_norm=False,
         phi1="swish-layernorm",
     ),
     # v9: no final LayerNorm, the output gets L2-normalized instead

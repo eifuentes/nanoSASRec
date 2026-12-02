@@ -12,8 +12,8 @@ relative bias idea and v7's loss:
       and relative bias (one value per distance, log128 time buckets, per layer, shared
       across heads)
 
-Each difference from nanoSASRec's earlier HSTU is a flag, so it can be switched back on its
-own (CURRICULUM v8). Two choices stay nanoSASRec's: the time bias measures from the query's
+The differences from nanoSASRec's earlier HSTU that mattered are flags, so each can be switched
+back on its own (CURRICULUM v8 also lists the ones that didn't). Two choices stay nanoSASRec's: the time bias measures from the query's
 own item, not the item being predicted, and the model ends in a LayerNorm until v9.
 
 Run: `uv run python train_v8.py --device cuda`
@@ -60,15 +60,6 @@ def main():
     )
     parser.add_argument("--rel-time-bias", type=str, default="log128", choices=TIME_BIASES, help="Relative time bias")
     parser.add_argument(
-        "--bias-per-head", action="store_true", help="Learn the relative bias per head (Meta: shared across heads)"
-    )
-    parser.add_argument(
-        "--bias-per-layer",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Give every layer its own relative bias, as Meta does (--no-bias-per-layer shares one)",
-    )
-    parser.add_argument(
         "--abs-pos-emb",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -96,23 +87,9 @@ def main():
         help="none: plain residual, the U gate does the gating (Meta). rezero: v6's learned scalar, starting at 0",
     )
     parser.add_argument(
-        "--dropout-placement",
-        type=str,
-        default="hstu",
-        choices=["hstu", "sasrec"],
-        help="hstu: on the gated output, before the output projection. sasrec: on the attention weights and "
-        "after the output projection",
-    )
-    parser.add_argument(
         "--norm-affine",
         action="store_true",
         help="Give the layer's LayerNorms a learned scale and shift (Meta's have none)",
-    )
-    parser.add_argument(
-        "--attn-length-norm",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Divide the SiLU attention weights by the sequence length, as Meta does",
     )
     parser.add_argument(
         "--phi1",
@@ -131,7 +108,7 @@ def main():
         help="How negatives are drawn (sasrec/loss.py). user: one set per user, reused at every position, "
         "skipping the user's history. position: a fresh set at every position from the whole catalog",
     )
-    parser.add_argument("--num-negatives", type=int, default=512, help="Number of negatives to sample for training")
+    parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
     parser.add_argument(
         "--temperature", type=float, default=1.0, help="Divide the logits by this before the softmax (v9)"
     )
@@ -205,15 +182,11 @@ def main():
         num_heads=args.heads,
         rel_pos_bias=args.rel_pos_bias,
         rel_time_bias=args.rel_time_bias,
-        bias_per_head=args.bias_per_head,
-        bias_per_layer=args.bias_per_layer,
         abs_pos_emb=args.abs_pos_emb,
         input_norm=args.input_norm,
         init=args.init,
         residual_gate=args.residual_gate,
-        dropout_placement=args.dropout_placement,
         norm_affine=args.norm_affine,
-        attn_length_norm=args.attn_length_norm,
         phi1=args.phi1,
     )
     num_params = sum(p.numel() for p in model.parameters())

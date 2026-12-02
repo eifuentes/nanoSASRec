@@ -64,9 +64,12 @@ def _model(**kwargs):
 def test_padding_changes_nothing():
     # Sequences are padded on the left. Padding keys are masked, positions count from the first
     # real item, and the padding embedding is zero, so the same history gives the same outputs
-    # however much padding comes before it. (Without dividing by the sequence length, which
-    # changes with the padding by design.)
-    model = _model(attn_length_norm=False)
+    # however much padding comes before it. Dividing by the sequence length does change with the
+    # padding, but the LayerNorm after attention undoes that constant scale. Its epsilon breaks
+    # that slightly, so the test shrinks it (to 1e-12, not 0: padding rows are all zero).
+    model = _model()
+    for layer in model.hstu_layers:
+        layer.attn_norm.eps = 1e-12
     items = torch.tensor([[5, 9, 2, 7]])
     timestamps = torch.tensor([[100, 200, 5_000, 90_000]])
     padded = torch.cat([torch.zeros(1, 4, dtype=torch.long), items], dim=1)
@@ -107,13 +110,9 @@ def test_rezero_switch_starts_each_layer_as_a_pass_through():
     [
         {"residual_gate": "rezero"},
         {"init": "sasrec"},
-        {"dropout_placement": "sasrec"},
         {"norm_affine": True},
         {"input_norm": False},
         {"abs_pos_emb": False},
-        {"attn_length_norm": False},
-        {"bias_per_head": True},
-        {"bias_per_layer": False},
         {"phi1": "swish-layernorm"},
     ],
     ids=lambda change: "-".join(f"{k}={v}" for k, v in change.items()),

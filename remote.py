@@ -9,10 +9,14 @@ Checkpoints go to a second Volume, so a preempted run resumes instead of startin
 Usage:
     uv run modal run --detach remote.py --cmd "python -u train_v1.py --dataset ml-1m --epochs 200 --eval-every 20"
 
+Runs use an A10 (24 GB). Set NANOSASREC_GPU to pick another, e.g. for v10's 16 blocks, which need more memory:
+    NANOSASREC_GPU=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16"
+
 Logs are viewable in the Modal dashboard after detaching.
 """
 
 import glob
+import os
 
 import modal
 
@@ -36,7 +40,7 @@ checkpoint_volume = modal.Volume.from_name("nanoSASRec-checkpoints", create_if_m
 
 @app.function(
     image=image,
-    gpu="A10",
+    gpu=os.environ.get("NANOSASREC_GPU", "A10"),
     timeout=86400,  # 24 hours
     volumes={"/app/data": data_volume, "/app/checkpoints": checkpoint_volume},
 )

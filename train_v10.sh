@@ -2,9 +2,12 @@
 # train_v10.sh - Does HSTU keep improving with depth?
 #
 # HSTU's headline claim is that it scales. This runs train_v9.py (the HSTU layer with HSTU's
-# training recipe) at 4, 8 and 16 blocks on ML-20M, 50 epochs each, shallow runs first.
+# training recipe) at 4, 8 and 16 blocks on ML-20M, 100 epochs each, shallow runs first.
 # 16 blocks with 8 heads of 32 dimensions is the shape of Meta's HSTU-large. v5 runs the same
 # sweep for SASRec, so the two lines can be compared at equal depth. See CURRICULUM v10.
+#
+# 16 blocks need more than 24 GB of GPU memory (an A100 80GB works). On Modal, launch that run
+# with NANOSASREC_GPU=A100-80GB (remote.py).
 #
 # Usage: bash train_v10.sh [device]
 # Example: bash train_v10.sh cuda
@@ -12,7 +15,7 @@ set -euo pipefail
 
 DEVICE="${1:-cpu}"
 DATASET="ml-20m"
-EPOCHS=50
+EPOCHS=100
 EVAL_EVERY=10
 SEED=42
 LOG_DIR="logs/v10"

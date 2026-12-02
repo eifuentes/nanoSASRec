@@ -1,17 +1,15 @@
 """
 train_v7.py — SASRec + Relative Position & Temporal Bias
 
-HSTU's first idea, tried on the SASRec block. Replaces absolute position embeddings with
-relative attention bias: instead of adding position vectors to item embeddings (entangling
-content and position), adds a learned number to each attention score based on how far apart
-the query and key items are, in steps and in seconds.
-
-Both biases are options (sasrec/model/bias.py):
-    --rel-pos-bias   bucket32 (T5's layout, default) or per-distance (Meta's HSTU code)
-    --rel-time-bias  bucket32 (T5's layout in seconds, default) or log128 (Meta's HSTU code)
-    --abs-pos-emb    keep v6's absolute positions as well, as HSTU does
-Either bias can be turned off with `none`, to see which one does the work. The Scaling New
-Frontiers ablation (Table 3) finds the temporal bias matters more than the positional one.
+HSTU's first idea, tried on the SASRec block. Adds a relative attention bias to v6: a learned
+number on each attention score, based on how far apart the query and key items are, in steps
+and in seconds. The layouts are Meta's HSTU code's (sasrec/model/bias.py), and v6's absolute
+position embeddings stay, as in HSTU:
+    --rel-pos-bias   per-distance (default) or none
+    --rel-time-bias  log128 (default) or none, for datasets without timestamps
+    --no-abs-pos-emb drop v6's absolute positions and keep only the relative bias
+Turning one bias off shows which one does the work. The Scaling New Frontiers ablation
+(Table 3) finds the temporal bias matters more than the positional one.
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
@@ -68,24 +66,24 @@ def main():
     parser.add_argument(
         "--rel-pos-bias",
         type=str,
-        default="bucket32",
+        default="per-distance",
         choices=POSITION_BIASES,
-        help="Relative position bias (sasrec/model/bias.py). bucket32: distances 0-15 exact, then 16 log "
-        "buckets. per-distance: one learned value per distance",
+        help="Relative position bias (sasrec/model/bias.py). per-distance: one learned value per distance, as in "
+        "Meta's HSTU code",
     )
     parser.add_argument(
         "--rel-time-bias",
         type=str,
-        default="bucket32",
+        default="log128",
         choices=TIME_BIASES,
-        help="Relative time bias (sasrec/model/bias.py). bucket32: 0-15 s exact, then 16 log buckets to a "
-        "30-day cap. log128: log buckets, each about 1.35x wider, no cap",
+        help="Relative time bias (sasrec/model/bias.py). log128: log-spaced buckets, each about 1.35x wider, no cap, "
+        "as in Meta's HSTU code. none for datasets without timestamps",
     )
     parser.add_argument(
         "--abs-pos-emb",
         action=argparse.BooleanOptionalAction,
-        default=False,
-        help="Also add v6's absolute position embeddings to the input",
+        default=True,
+        help="Also add v6's absolute position embeddings to the input, as HSTU does",
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
     parser.add_argument("--epochs", type=int, default=50, help="Number of epochs for training")

@@ -15,18 +15,18 @@ SIZE = dict(dropout_rate=0.0, embedding_dim=16, num_blocks=2, num_heads=2)
 MODELS = {
     # v6: absolute positions + ReZero
     "sasrec": lambda: SASRec(NUM_ITEMS, MAX_LEN, **SIZE, residual_gate="rezero"),
-    # v7: relative bias, T5's buckets
-    "sasrec_relbias": lambda: SASRec(
+    # v7 with only the relative bias, no absolute positions
+    "sasrec_relbias_only": lambda: SASRec(
         NUM_ITEMS,
         MAX_LEN,
         **SIZE,
         residual_gate="rezero",
         abs_pos_emb=False,
-        rel_pos_bias="bucket32",
-        rel_time_bias="bucket32",
+        rel_pos_bias="per-distance",
+        rel_time_bias="log128",
     ),
-    # v7 with Meta's bias forms and absolute positions on top
-    "sasrec_relbias_meta_forms_abs": lambda: SASRec(
+    # v7: Meta's bias forms with absolute positions on top
+    "sasrec_relbias": lambda: SASRec(
         NUM_ITEMS, MAX_LEN, **SIZE, residual_gate="rezero", rel_pos_bias="per-distance", rel_time_bias="log128"
     ),
     # v8: the HSTU layer as Meta writes it
@@ -36,8 +36,6 @@ MODELS = {
         NUM_ITEMS,
         MAX_LEN,
         **SIZE,
-        rel_pos_bias="bucket32",
-        rel_time_bias="bucket32",
         abs_pos_emb=False,
         input_norm=False,
         init="sasrec",

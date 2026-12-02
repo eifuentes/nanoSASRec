@@ -8,31 +8,10 @@ from sasrec.model import HSTU, SASRec
 from sasrec.model.bias import (
     RelativeAttentionBias,
     bucket_log_time,
-    bucket_relative_positions,
-    bucket_temporal_distances,
     bucket_time,
 )
 
 DAY = 86_400
-
-
-def test_position_buckets_are_exact_up_to_15_then_log_spaced():
-    distances = torch.arange(199)
-    buckets = bucket_relative_positions(distances, max_distance=198)
-    assert torch.equal(buckets[:16], torch.arange(16))  # distances 0-15 get their own bucket
-    assert torch.all(buckets[1:] >= buckets[:-1])  # never decreasing
-    assert buckets[16] == 16 and buckets[-1] == 31  # log buckets span 16..31
-    assert bucket_relative_positions(torch.tensor([-3]), max_distance=198) == 0  # future keys clamp to 0
-
-
-def test_bucket32_time_covers_seconds_to_about_two_weeks():
-    seconds = torch.tensor([0, 1, 15, 60, 3_600, DAY, 13 * DAY, 15 * DAY, 365 * DAY])
-    buckets = bucket_temporal_distances(seconds).tolist()
-    assert buckets[:3] == [0, 1, 15]  # gaps under 16 seconds get their own bucket
-    assert buckets == sorted(buckets)
-    # The cap is set to 30 days, but rounding down means the last bucket starts at ~14.2 days
-    assert buckets[-3] == 30
-    assert buckets[-2] == buckets[-1] == 31
 
 
 def test_log128_time_keeps_long_gaps_apart():
@@ -107,21 +86,23 @@ def test_per_distance_and_log128_reproduce_metas_bias():
 
 def test_bias_shapes_per_head_and_shared():
     timestamps = torch.cumsum(torch.randint(0, 1000, (2, 8)), dim=1)
-    buckets = bucket_time(timestamps.unsqueeze(2) - timestamps.unsqueeze(1), "bucket32")
+    buckets = bucket_time(timestamps.unsqueeze(2) - timestamps.unsqueeze(1), "log128")
     per_head = RelativeAttentionBias(max_seq_len=9, num_heads=4)
     shared = RelativeAttentionBias(max_seq_len=9, num_heads=4, per_head=False)
     assert per_head(8, buckets).shape == (2, 4, 8, 8)
     assert shared(8, buckets).shape == (2, 1, 8, 8)
     assert per_head(8).shape == (1, 4, 8, 8)  # position bias only when there are no timestamps
     with pytest.raises(ValueError):
-        RelativeAttentionBias(max_seq_len=9, num_heads=4, position_bias="t5")
+        RelativeAttentionBias(max_seq_len=9, num_heads=4, position_bias="bucket32")  # T5's layout was removed
 
 
 @pytest.mark.parametrize(
     "model, get_bias",
     [
         (
-            lambda: SASRec(30, 200, 0.0, 16, num_blocks=1, num_heads=2, abs_pos_emb=False, rel_pos_bias="bucket32"),
+            lambda: SASRec(
+                30, 200, 0.0, 16, num_blocks=1, num_heads=2, abs_pos_emb=False, rel_pos_bias="per-distance"
+            ),
             lambda m: m.relative_bias,
         ),
         (lambda: HSTU(30, 200, 0.0, 16, num_blocks=1, num_heads=2), lambda m: m.hstu_layers[0].relative_bias),

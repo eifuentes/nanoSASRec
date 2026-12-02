@@ -97,7 +97,7 @@ def main():
         help="How negatives are drawn (sasrec/loss.py). user: one set per user, reused at every position, "
         "skipping the user's history. position: a fresh set at every position from the whole catalog",
     )
-    parser.add_argument("--num-negatives", type=int, default=512, help="Number of negatives to sample for training")
+    parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
     parser.add_argument(
         "--temperature", type=float, default=1.0, help="Divide the logits by this before the softmax (v9)"
     )

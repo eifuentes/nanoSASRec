@@ -556,7 +556,7 @@ def main():
         titles_writer(args.data_dir, out_dir)
 
     print(f"\n{'=' * 60}")
-    print("  Done! Run train v1 through v10 to start training.")
+    print("  Done! Run train_v1.py through train_v9.py, or the v5 and v10 sweeps, to start training.")
     print(f"{'=' * 60}\n")
 
 

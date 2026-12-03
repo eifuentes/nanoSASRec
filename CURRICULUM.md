@@ -658,12 +658,16 @@ The 4- and 16-block v9 runs started at an earlier commit with the same model and
 
 The implementation is memory-efficient: precompute `logsumexp` of negative scores once per position, then reuse it for every future target. Total extra memory is one (batch, seq_len, seq_len) tensor.
 
-**Results on ML-20M (8 blocks, dim=256, heads=8, 50 epochs, full-catalog eval; v11 is seed 42, v9 is mean ± std over seeds 42-44):**
+v11 uses v8's model and v8's loss settings (256 negatives per user, temperature 1), so the loss target is the only difference.
 
-| Variant | HR@10 | NDCG@10 |
-|---------|-------|---------|
-| v9 (next-item only) | 0.3354 ± 0.0009 | 0.2008 ± <0.0001 |
-| Dense All Action (K=10 horizon) | 0.2507 | 0.1375 |
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42, full-catalog eval; commit `b903041`):**
+
+| Variant | Test HR@10 | Test NDCG@10 |
+|---------|------------|--------------|
+| v8 (next item only) | **0.3308** | **0.1959** |
+| Dense All Action (K=10 horizon) | 0.2463 | 0.1341 |
+
+Dense All Action is 8.5 points behind. Its validation HR@10 stops improving at about 0.27 from epoch 40 on, while v8 reaches 0.3658.
 
 **Why it doesn't work for next-item evaluation.** For a sequence of length 199 with horizon K=10, each position predicts its next 10 items. The next-item prediction (the diagonal) is 1 out of 10 targets, so only 10% of the gradient signal targets the metric we actually evaluate on. The other 90% optimizes for predicting items 2-10 steps ahead.
 

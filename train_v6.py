@@ -60,7 +60,7 @@ def main():
         "in v5. rezero: one learned scalar per sublayer, starting at 0. ligr: not implemented yet (issue #42)",
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
-    parser.add_argument("--epochs", type=int, default=50, help="Number of epochs for training")
+    parser.add_argument("--epochs", type=int, default=100, help="Number of epochs for training")
     parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=10, help="Evaluate every N epochs")

@@ -99,7 +99,7 @@ def main():
         help="silu: Meta's φ1. swish-layernorm: h * sigmoid(LayerNorm(h)), nanoSASRec v0.3's φ1",
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
-    parser.add_argument("--epochs", type=int, default=50, help="Number of epochs for training")
+    parser.add_argument("--epochs", type=int, default=100, help="Number of epochs for training")
     parser.add_argument(
         "--negatives",
         type=str,

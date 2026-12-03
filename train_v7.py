@@ -86,7 +86,7 @@ def main():
         help="Also add v6's absolute position embeddings to the input, as HSTU does",
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
-    parser.add_argument("--epochs", type=int, default=50, help="Number of epochs for training")
+    parser.add_argument("--epochs", type=int, default=100, help="Number of epochs for training")
     parser.add_argument(
         "--negatives",
         type=str,

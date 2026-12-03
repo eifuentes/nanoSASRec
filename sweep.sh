@@ -20,17 +20,19 @@ V9_LOSS="--negatives position --temperature 0.05 --l2-norm"
 declare -a COMMANDS=(
     # The longest runs go first, so they start earliest. The first also warms the data volume
     # (remote.py commits right after preprocessing).
-    "python -u train_v9.py --dataset ml-20m --epochs 100"
+    "python -u train_v9.py --dataset ml-20m"
     # v10's 16 blocks, and v7 at 16 blocks with v9's loss: more than 24 GB, so an A100 80GB
-    "A100-80GB|python -u train_v9.py --dataset ml-20m --epochs 100 --blocks 16"
-    "A100-80GB|python -u train_v7.py --dataset ml-20m --epochs 100 --blocks 16 $V9_LOSS"
+    "A100-80GB|python -u train_v9.py --dataset ml-20m --blocks 16"
+    "A100-80GB|python -u train_v7.py --dataset ml-20m --blocks 16 $V9_LOSS"
     # v6-v8, and v10's 4 blocks, 100 epochs each
-    "python -u train_v6.py --dataset ml-20m --epochs 100"
-    "python -u train_v7.py --dataset ml-20m --epochs 100"
-    "python -u train_v8.py --dataset ml-20m --epochs 100"
-    "python -u train_v9.py --dataset ml-20m --epochs 100 --blocks 4"
+    "python -u train_v6.py --dataset ml-20m"
+    "python -u train_v7.py --dataset ml-20m"
+    "python -u train_v8.py --dataset ml-20m"
+    "python -u train_v9.py --dataset ml-20m --blocks 4"
     # v9/v10's comparison: v7 trained with v9's loss
-    "python -u train_v7.py --dataset ml-20m --epochs 100 $V9_LOSS"
+    "python -u train_v7.py --dataset ml-20m $V9_LOSS"
+    # Appendix: v8 with the Dense All Action loss
+    "python -u train_v11.py --dataset ml-20m"
     # v5 (train_v5.sh): which wire collapses the authors' block, then depth for both wirings.
     # The README's 100-epoch rows re-run the pre-LN commands with --epochs 100 once they finish.
     "$V5 $V5_SHORT"

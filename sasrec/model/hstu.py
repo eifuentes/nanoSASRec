@@ -254,7 +254,14 @@ class HSTU(nn.Module):
                 for table in module.children():
                     nn.init.normal_(table.weight, std=HSTU_INIT_STD)
 
-    def forward(self, x: torch.Tensor, timestamps: Optional[torch.Tensor] = None) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        timestamps: Optional[torch.Tensor] = None,
+        query_timestamps: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        # query_timestamps: (batch_size, seq_len) the time each position's time bias measures from,
+        # or None for its own item's timestamp (sasrec/model/bias.py time_gaps)
         batch_size, seq_len = x.size()
         # True for real items, False for padding (sequences are padded on the left)
         valid = x != 0  # (batch_size, seq_len)
@@ -281,7 +288,9 @@ class HSTU(nn.Module):
         # bucket the time gaps once, shared by every layer's bias
         time_buckets = None
         if self.rel_time_bias != "none" and timestamps is not None:
-            time_buckets = bucket_time(time_gaps(timestamps), self.rel_time_bias)  # (batch_size, seq_len, seq_len)
+            time_buckets = bucket_time(
+                time_gaps(timestamps, query_timestamps), self.rel_time_bias
+            )  # (batch_size, seq_len, seq_len)
 
         for hstu_layer in self.hstu_layers:
             h = hstu_layer(h, mask=mask, time_buckets=time_buckets)

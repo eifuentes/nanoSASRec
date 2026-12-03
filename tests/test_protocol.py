@@ -77,3 +77,30 @@ def test_evaluate_scores_a_nan_model_as_a_miss():
     with torch.no_grad():
         assert evaluate(model, **split, **kwargs, mode="valid") == (0.0, 0.0)
         assert evaluate(model, **split, **kwargs, mode="test") == (0.0, 0.0)
+
+
+class RecordingModel(FixedScoreModel):
+    """Records the timestamps evaluate() passes in."""
+
+    def forward(self, input_seqs, timestamps=None, query_timestamps=None):
+        self.seen = (timestamps, query_timestamps)
+        return super().forward(input_seqs)
+
+
+def test_evaluate_measures_time_from_the_ranked_item_with_time_bias_from_next():
+    # --time-bias-from next: each position's query time is the next item's timestamp, and the
+    # last position's is the timestamp of the item being ranked (Meta's ts[i + 1] - ts[j])
+    model = RecordingModel([1.0] * 6)
+    split = dict(user_train={1: [1, 2]}, user_valid={1: [3]}, user_test={1: [4]}, num_users=1)
+    times = dict(user_train_ts={1: [10, 20]}, user_valid_ts={1: [30]}, user_test_ts={1: [40]})
+    kwargs = dict(num_items=6, max_len=5, device=torch.device("cpu"), topk=3)
+    with torch.no_grad():
+        evaluate(model, **split, **times, **kwargs, mode="valid", time_bias_from="next")
+        ts, query = model.seen
+        assert ts.tolist() == [[0, 0, 10, 20]] and query.tolist() == [[0, 10, 20, 30]]
+        evaluate(model, **split, **times, **kwargs, mode="test", time_bias_from="next")
+        ts, query = model.seen
+        assert ts.tolist() == [[0, 10, 20, 30]] and query.tolist() == [[10, 20, 30, 40]]
+        # the default measures from each position's own item
+        evaluate(model, **split, **times, **kwargs, mode="test")
+        assert model.seen[1] is None

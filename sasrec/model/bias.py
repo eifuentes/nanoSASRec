@@ -15,9 +15,10 @@ turned off with "none" (a dataset without timestamps has no time bias):
 T5 (Raffel et al. 2020) buckets distances instead: 16 exact, then 16 log-spaced. nanoSASRec
 tried that layout for both biases and it tied with these (CURRICULUM v7).
 
-The time gap is measured from the query's own item: ts[i] - ts[j]. Meta's code measures it from
-the item being predicted, ts[i + 1] - ts[j], which at test time reads the test item's own
-timestamp. nanoSASRec keeps that out on purpose (CURRICULUM v8).
+By default the time gap is measured from the query's own item: ts[i] - ts[j]. Meta's code measures
+it from the item being predicted, ts[i + 1] - ts[j], which stands in for the time of the request but
+at test time reads the test item's own timestamp. v7 and v9 offer it as an option
+("--time-bias-from next", CURRICULUM v7), off by default.
 
 References:
     - Raffel et al., 2020 (arxiv: 1910.10683) - T5 relative position bias (bucketed distances)
@@ -59,13 +60,18 @@ def bucket_time(relative_timestamps: torch.Tensor, time_bias: TimeBias) -> torch
     raise ValueError(f"no time buckets for time_bias={time_bias!r}")
 
 
-def time_gaps(timestamps: torch.Tensor) -> torch.Tensor:
-    """Pairwise time gaps ts[i] - ts[j] in seconds, from each query item i back to each key item j.
+def time_gaps(timestamps: torch.Tensor, query_timestamps: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """Pairwise time gaps in seconds, from each query position i back to each key item j.
+
+    By default the query's time is its own item's: ts[i] - ts[j]. Pass query_timestamps to measure
+    from another time instead. With the timestamp of the item each position predicts, this is
+    Meta's ts[i + 1] - ts[j] ("--time-bias-from next"): at serving time, the time of the request.
 
     Unlike positional distances (the same for every user), time gaps are per user,
     so the shape is (batch_size, seq_len, seq_len), not (seq_len, seq_len).
     """
-    return timestamps.unsqueeze(2) - timestamps.unsqueeze(1)
+    query = timestamps if query_timestamps is None else query_timestamps
+    return query.unsqueeze(2) - timestamps.unsqueeze(1)
 
 
 class RelativeAttentionBias(nn.Module):

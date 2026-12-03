@@ -56,21 +56,28 @@ def sampled_softmax_loss(
         output_embeddings = F.normalize(output_embeddings, p=2, dim=-1, eps=L2_NORM_EPS)
         item_embeddings = F.normalize(item_embeddings, p=2, dim=-1, eps=L2_NORM_EPS)
     padding_idx = item_embedding_table.padding_idx  # padding never gets a gradient, as in the table itself
-    pos_embeddings = F.embedding(pos_seq, item_embeddings, padding_idx)  # (batch_size, seq_len, embedding_dim)
-    neg_embeddings = F.embedding(neg_seq, item_embeddings, padding_idx)  # (batch_size, [seq_len,] num_negs, dim)
+    if neg_seq.dim() == 3:
+        # per position: keep only the positions with a real target before looking anything up.
+        # Each position's negatives cost num_negs x embedding_dim floats, and on ML-20M only about
+        # half the positions are real, so this roughly halves the loss's memory. The math is the
+        # same, since padded positions are left out of the average anyway. Meta's code gets the
+        # same saving from jagged tensors.
+        real = pos_seq != 0  # (batch_size, seq_len)
+        output_embeddings = output_embeddings[real]  # (num_real, embedding_dim)
+        pos_seq, neg_seq = pos_seq[real], neg_seq[real]  # (num_real,), (num_real, num_negs)
+    pos_embeddings = F.embedding(pos_seq, item_embeddings, padding_idx)  # (batch_size, seq_len | num_real, dim)
+    neg_embeddings = F.embedding(neg_seq, item_embeddings, padding_idx)  # (batch_size | num_real, num_negs, dim)
 
     # score of the true next item at each position
-    pos_logits = (output_embeddings * pos_embeddings).sum(dim=-1)  # (batch_size, seq_len)
-    if neg_seq.dim() == 2:
+    pos_logits = (output_embeddings * pos_embeddings).sum(dim=-1)  # (batch_size, seq_len) or (num_real,)
+    if pos_seq.dim() == 2:
         # per user: score every position against the user's shared negatives with one matmul
         neg_logits = torch.matmul(output_embeddings, neg_embeddings.transpose(1, 2))  # (batch_size, seq_len, num_negs)
         collision = pos_seq.unsqueeze(-1) == neg_seq.unsqueeze(1)  # (batch_size, seq_len, num_negs)
     else:
-        # per position: each position has its own negatives
-        neg_logits = torch.einsum(
-            "bld,blnd->bln", output_embeddings, neg_embeddings
-        )  # (batch_size, seq_len, num_negs)
-        collision = pos_seq.unsqueeze(-1) == neg_seq  # (batch_size, seq_len, num_negs)
+        # per position: each real position against its own negatives
+        neg_logits = torch.einsum("rd,rnd->rn", output_embeddings, neg_embeddings)  # (num_real, num_negs)
+        collision = pos_seq.unsqueeze(-1) == neg_seq  # (num_real, num_negs)
 
     # a temperature below 1 sharpens the softmax. With L2-normed scores in [-1, 1], dividing by
     # 0.05 spreads them over [-20, 20], so the model has to commit to its top picks
@@ -80,9 +87,10 @@ def sampled_softmax_loss(
     neg_logits = neg_logits.masked_fill(collision, COLLISION_LOGIT)
 
     # -log( exp(pos) / (exp(pos) + sum(exp(neg))) ), in the stable logsumexp form
-    logits = torch.cat([pos_logits.unsqueeze(-1), neg_logits], dim=-1)  # (batch_size, seq_len, 1 + num_negs)
-    loss = torch.logsumexp(logits, dim=-1) - pos_logits  # (batch_size, seq_len)
+    logits = torch.cat([pos_logits.unsqueeze(-1), neg_logits], dim=-1)  # (..., 1 + num_negs)
+    loss = torch.logsumexp(logits, dim=-1) - pos_logits  # (batch_size, seq_len) or (num_real,)
 
-    # average over real targets only: padded positions have no next item
+    # average over real targets only: padded positions have no next item (per position, every
+    # remaining target is already real)
     mask = pos_seq != 0
     return (loss * mask).sum() / mask.sum()

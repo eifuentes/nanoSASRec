@@ -30,3 +30,17 @@ def test_batch_shifts_targets_pads_left_and_never_samples_seen_items():
     for row, user in ((u1, 1), (u2, 2)):
         assert not set(negatives[row].tolist()) & set(user_train[user])
         assert all(1 <= n <= 12 for n in negatives[row])  # 0 is padding, never a negative
+
+
+def test_target_timestamps_are_the_input_timestamps_shifted_by_one():
+    # --time-bias-from next measures each position's time bias from its target's timestamp
+    np.random.seed(0)
+    user_train = {1: [3, 5, 7], 2: [1, 2, 4, 6, 8, 9, 10]}
+    timestamps = {1: [10, 20, 30], 2: [1, 2, 3, 4, 5, 6, 7]}
+    inputs, targets, _, ts, target_ts = sample_batch(
+        user_train, 2, 12, max_len=5, batch_size=2, num_negs=4, timestamps=timestamps, target_timestamps=True
+    )
+    rows = {int(row[-1]): i for i, row in enumerate(targets)}
+    assert ts[rows[7]].tolist() == [0, 0, 10, 20]
+    assert target_ts[rows[7]].tolist() == [0, 10, 20, 30]
+    assert target_ts[rows[10]].tolist() == [4, 5, 6, 7]

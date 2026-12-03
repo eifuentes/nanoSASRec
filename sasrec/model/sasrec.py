@@ -282,7 +282,14 @@ class SASRec(nn.Module):
         mask = torch.triu(torch.ones((max_seq_len - 1, max_seq_len - 1)), diagonal=1).bool()
         self.register_buffer("causal_mask", mask)
 
-    def forward(self, x: torch.Tensor, timestamps: Optional[torch.Tensor] = None) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        timestamps: Optional[torch.Tensor] = None,
+        query_timestamps: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        # query_timestamps: (batch_size, seq_len) the time each position's time bias measures from,
+        # or None for its own item's timestamp (sasrec/model/bias.py time_gaps)
         batch_size, seq_len = x.size()
         # convert item IDs to dense vectors
         x = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
@@ -307,7 +314,9 @@ class SASRec(nn.Module):
         if self.relative_bias is not None:
             time_buckets = None
             if self.rel_time_bias != "none" and timestamps is not None:
-                time_buckets = bucket_time(time_gaps(timestamps), self.rel_time_bias)  # (batch_size, seq_len, seq_len)
+                time_buckets = bucket_time(
+                    time_gaps(timestamps, query_timestamps), self.rel_time_bias
+                )  # (batch_size, seq_len, seq_len)
             bias = self.relative_bias(seq_len, time_buckets)
 
         # process through entire module list of attention blocks

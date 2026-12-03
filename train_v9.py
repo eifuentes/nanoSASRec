@@ -81,6 +81,20 @@ def main():
         default=True,
         help="L2-normalize outputs and item embeddings, so scores are cosine similarities (v9)",
     )
+    parser.add_argument(
+        "--time-bias-from",
+        type=str,
+        default="own",
+        choices=["own", "next"],
+        help="Where time gaps are measured from. own: each position's own item, ts[i] - ts[j]. next: the item it "
+        "predicts, ts[i + 1] - ts[j], as in Meta's code: at serving time, the time of the request (CURRICULUM v7)",
+    )
+    parser.add_argument(
+        "--train-on-valid",
+        action="store_true",
+        help="Also train on each user's validation item, as the published results do. Only for comparing with "
+        "them: validation scores would be inflated, so validation is skipped (README Benchmarks)",
+    )
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=10, help="Evaluate every N epochs")
     parser.add_argument("--device", type=str, default="cpu", help="Device to run computation")
@@ -129,9 +143,14 @@ def main():
         item_id_map,
         user_train_ts,
         user_valid_ts,
-        _,
+        user_test_ts,
     ) = load_data(args.data_dir, args.dataset)
     print("Dataset Lengths:", len(user_train), len(user_valid), len(user_test))
+    # --train-on-valid: also train on the validation item, as the published results do
+    train_seqs, train_ts = user_train, user_train_ts
+    if args.train_on_valid:
+        train_seqs = {u: user_train[u] + user_valid[u] for u in user_train}
+        train_ts = {u: user_train_ts[u] + user_valid_ts[u] for u in user_train_ts} if user_train_ts else user_train_ts
     # load titles for future demos
     titles = load_item_titles(args.data_dir, args.dataset, item_id_map)
 
@@ -177,15 +196,21 @@ def main():
             # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
             # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
             # each row in batch_size is a sampled user
-            input_seq, pos_seq, neg_seq, input_timestamps = sample_batch(
-                user_train,
+            batch = sample_batch(
+                train_seqs,
                 num_users=num_users,
                 num_items=num_items,
                 max_len=args.max_len,
                 batch_size=args.batch_size,
                 num_negs=args.num_negatives if args.negatives == "user" else 0,
-                timestamps=user_train_ts,
+                timestamps=train_ts,
+                # --time-bias-from next also needs each target's timestamp
+                target_timestamps=args.time_bias_from == "next",
             )
+            input_seq, pos_seq, neg_seq, input_timestamps = batch[:4]
+            query_timestamps = None
+            if args.time_bias_from == "next":
+                query_timestamps = torch.as_tensor(batch[4]).to(device)  # (batch_size, seq_len)
 
             # Convert numpy int64 arrays to torch LongTensors
             input_seq = torch.as_tensor(input_seq).to(device)  # (batch_size, seq_len)
@@ -196,7 +221,7 @@ def main():
 
             # Determine embeddings for input, positive and negative sequences
             output_embedding_seq = model.forward(
-                input_seq, timestamps=input_timestamps
+                input_seq, timestamps=input_timestamps, query_timestamps=query_timestamps
             )  # (batch_size, seq_len, embedding_dim)
             # Negatives: one set per user from sample_batch, or a fresh set at every position
             if args.negatives == "position":
@@ -220,7 +245,8 @@ def main():
             epoch_loss += ssml.item()
 
         # log loss and periodically do evaluation
-        if (epoch + 1) % args.eval_every == 0 or (epoch + 1) == args.epochs:
+        # with --train-on-valid the model has trained on the validation items, so validation is skipped
+        if not args.train_on_valid and ((epoch + 1) % args.eval_every == 0 or (epoch + 1) == args.epochs):
             # perform evaluation for HR@K and NDCG@K
             model.eval()
             with torch.no_grad():
@@ -238,6 +264,8 @@ def main():
                     user_train_ts=user_train_ts,
                     user_valid_ts=user_valid_ts,
                     l2_norm=args.l2_norm,
+                    user_test_ts=user_test_ts,
+                    time_bias_from=args.time_bias_from,
                 )
             # log metrics and loss so far
             avg_loss = epoch_loss / batches_per_epoch
@@ -277,6 +305,8 @@ def main():
             user_train_ts=user_train_ts,
             user_valid_ts=user_valid_ts,
             l2_norm=args.l2_norm,
+            user_test_ts=user_test_ts,
+            time_bias_from=args.time_bias_from,
         )
     ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
     print(
@@ -303,6 +333,8 @@ def main():
                 user_train_ts=user_train_ts,
                 user_valid_ts=user_valid_ts,
                 l2_norm=args.l2_norm,
+                user_test_ts=user_test_ts,
+                time_bias_from=args.time_bias_from,
             )
 
 

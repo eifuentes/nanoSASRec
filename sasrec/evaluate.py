@@ -52,6 +52,8 @@ def evaluate(
     user_train_ts: Optional[Dict[int, List[int]]] = None,
     user_valid_ts: Optional[Dict[int, List[int]]] = None,
     l2_norm: bool = False,
+    user_test_ts: Optional[Dict[int, List[int]]] = None,
+    time_bias_from: str = "own",
 ) -> Tuple[float, float]:
     """Full-catalog HR@K and NDCG@K on the validation or test split.
 
@@ -63,6 +65,11 @@ def evaluate(
     from 100 sampled negatives are inflated and can change which model looks better
     (Krichene & Rendle, KDD 2020). Validation and test numbers are therefore on the
     same scale.
+
+    time_bias_from="next" measures each position's time bias from the timestamp of the item it
+    predicts (Meta's convention, train_v7.py/train_v9.py --time-bias-from): the next item in the
+    input, and the ground truth's own timestamp at the last position. It needs user_test_ts for
+    mode="test".
     """
     hrs, ndcgs = [], []
     eval_max_len = max_len - 1
@@ -70,6 +77,9 @@ def evaluate(
     # Pre-build all user sequences, timestamps, and ground truths
     all_seqs = []
     all_ts = []
+    all_query_ts = []  # only for time_bias_from="next"
+    if time_bias_from not in ("own", "next"):
+        raise ValueError(f"time_bias_from must be 'own' or 'next', got {time_bias_from!r}")
     all_gts = []
     all_seens = []
     has_timestamps = user_train_ts is not None and len(user_train_ts) > 0
@@ -97,6 +107,11 @@ def evaluate(
             else:
                 ts_seq = [0] * (eval_max_len - ts_len) + ts_seq
             all_ts.append(ts_seq)
+            if time_bias_from == "next":
+                # each position's query time is the next item's timestamp; the last position's is
+                # the timestamp of the item being ranked
+                gt_ts = user_valid_ts[user][0] if mode == "valid" else user_test_ts[user][0]
+                all_query_ts.append(ts_seq[1:] + [gt_ts])
 
         # seen = every item the user interacted with before the ground truth, not only
         # the last max_len the model reads. These are masked out of the ranking, as in
@@ -130,7 +145,10 @@ def evaluate(
         if has_timestamps:
             batch_ts = all_ts[start:end]
             ts_batch = torch.tensor(batch_ts, dtype=torch.long, device=device)
-            output_batch = model(input_batch, timestamps=ts_batch)
+            query_batch = None
+            if time_bias_from == "next":
+                query_batch = torch.tensor(all_query_ts[start:end], dtype=torch.long, device=device)
+            output_batch = model(input_batch, timestamps=ts_batch, query_timestamps=query_batch)
         else:
             output_batch = model(input_batch)
         pred_batch = output_batch[:, -1, :]  # (batch_size, embedding_dim)
@@ -185,6 +203,8 @@ def demo(
     user_train_ts: Optional[Dict[int, List[int]]] = None,
     user_valid_ts: Optional[Dict[int, List[int]]] = None,
     l2_norm: bool = False,
+    user_test_ts: Optional[Dict[int, List[int]]] = None,
+    time_bias_from: str = "own",
 ):
     def name(item_id):
         return titles.get(item_id, f"item_{item_id}")
@@ -213,7 +233,12 @@ def demo(
     with torch.no_grad():
         if has_timestamps:
             ts_tensor = torch.tensor(ts_seq, dtype=torch.long, device=device).unsqueeze(0)
-            output = model(input_seq, timestamps=ts_tensor)
+            query_tensor = None
+            if time_bias_from == "next":
+                # as in evaluate(): measured from the next item's time, the test item's at the end
+                query = ts_seq[1:] + [user_test_ts[user][0]]
+                query_tensor = torch.tensor(query, dtype=torch.long, device=device).unsqueeze(0)
+            output = model(input_seq, timestamps=ts_tensor, query_timestamps=query_tensor)
         else:
             output = model(input_seq)
         pred = output[:, -1, :]  # (1, embedding_dim)

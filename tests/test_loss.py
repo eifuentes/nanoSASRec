@@ -51,6 +51,32 @@ def test_a_negative_equal_to_the_target_is_masked_out():
         assert torch.allclose(sampled_softmax_loss(output, pos_seq, negs, table), (loss * mask).sum() / mask.sum())
 
 
+def test_per_position_loss_skips_padding_without_changing_loss_or_gradients():
+    # The loss looks up per-position negatives only where the target is real. Written out over
+    # every position, padding included, it must give the same loss and the same gradients.
+    table, output, pos_seq, _ = _setup()
+    negs = torch.randint(1, NUM_ITEMS + 1, (*pos_seq.shape, 4), generator=torch.Generator().manual_seed(1))
+    output.requires_grad_(True)
+    loss = sampled_softmax_loss(output, pos_seq, negs, table, temperature=0.05, l2_norm=True)
+    grads = torch.autograd.grad(loss, [output, table.weight])
+
+    out_n = torch.nn.functional.normalize(output, dim=-1, eps=1e-6)
+    items_n = torch.nn.functional.normalize(table.weight, dim=-1, eps=1e-6)
+    pos = (out_n * items_n[pos_seq]).sum(-1) / 0.05
+    neg = torch.einsum("bld,blnd->bln", out_n, items_n[negs]) / 0.05
+    neg = neg.masked_fill(pos_seq.unsqueeze(-1) == negs, -5e4)
+    dense = torch.logsumexp(torch.cat([pos.unsqueeze(-1), neg], -1), -1) - pos
+    mask = pos_seq != 0
+    expected = (dense * mask).sum() / mask.sum()
+    expected_grads = torch.autograd.grad(expected, [output, table.weight])
+
+    assert torch.allclose(loss, expected)
+    assert torch.allclose(grads[0], expected_grads[0], atol=1e-6)
+    assert torch.equal(grads[0][0, :2], torch.zeros(2, 8))  # padded positions get no gradient
+    # the padding row (0) gets no gradient from the loss itself; compare the real item rows
+    assert torch.allclose(grads[1][1:], expected_grads[1][1:], atol=1e-6)
+
+
 def test_l2_norm_makes_the_loss_ignore_embedding_length():
     table, output, pos_seq, neg_seq = _setup()
     with torch.no_grad():

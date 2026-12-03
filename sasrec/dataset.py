@@ -75,9 +75,13 @@ def sample_batch(
     batch_size: int,
     num_negs: int,
     timestamps: Optional[Dict[int, List[int]]] = None,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray]]:
+    target_timestamps: bool = False,
+) -> Tuple[Optional[np.ndarray], ...]:
     """
     Constructs a training batch for autoregressive sequence recommendation models like SASRec.
+
+    With target_timestamps=True (and timestamps given), a fifth array holds the timestamp of each
+    position's target, shape (batch_size, max_len - 1): the query times for "--time-bias-from next".
 
     Returns three numpy arrays each comprised of sampled users of batch_size to create the batch
         - input of user's sequences truncated to remove the last item, shape(batch_size, max_len -1)
@@ -91,6 +95,9 @@ def sample_batch(
     NOTE: Randomness is controlled by the caller. Training scripts should call
     set_seed(...) before sampling and record that seed with the run.
     """
+    if target_timestamps and timestamps is None:
+        raise ValueError("target_timestamps=True needs timestamps")
+
     # 1. Sample users
     # NOTE: random.sample is 'without replacement', gives unique users
     batch_users = random.sample(range(1, num_users + 1), k=batch_size)
@@ -105,6 +112,7 @@ def sample_batch(
     timestamp_batch: Optional[np.ndarray] = None
     if timestamps is not None:
         timestamp_batch = np.zeros((batch_size, max_len - 1), dtype=np.int64)
+    target_timestamp_batch = np.zeros((batch_size, max_len - 1), dtype=np.int64) if target_timestamps else None
 
     # each record in the batch is a user sampled
     for i, user_id in enumerate(batch_users):
@@ -164,7 +172,11 @@ def sample_batch(
             input_ts = user_ts[:-1]  # same shift as items
             if timestamp_batch is not None:
                 timestamp_batch[i, :] = input_ts
+            if target_timestamp_batch is not None:
+                target_timestamp_batch[i, :] = user_ts[1:]  # same shift as the targets
 
+    if target_timestamps:
+        return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, timestamp_batch, target_timestamp_batch
     if timestamps is not None:
         return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, timestamp_batch
     return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, None

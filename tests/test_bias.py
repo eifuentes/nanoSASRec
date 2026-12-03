@@ -9,6 +9,7 @@ from sasrec.model.bias import (
     RelativeAttentionBias,
     bucket_log_time,
     bucket_time,
+    time_gaps,
 )
 
 DAY = 86_400
@@ -113,3 +114,35 @@ def test_models_bucket_positions_once_up_front(model, get_bias):
     assert bias.position_buckets.shape == (199, 199)  # max_len 200: 199 positions, distances up to 198
     assert bias.position_buckets.max() == bias.position_table.num_embeddings - 1
     assert "position_buckets" not in "".join(model().state_dict())  # rebuilt on load, so checkpoints don't change
+
+
+def test_time_gaps_can_measure_from_a_query_time():
+    ts = torch.tensor([[10, 20, 40]])
+    assert time_gaps(ts).tolist() == [[[0, -10, -30], [10, 0, -20], [30, 20, 0]]]
+    # --time-bias-from next: each query measures from the next item's time
+    query = torch.tensor([[20, 40, 70]])
+    assert time_gaps(ts, query).tolist() == [[[10, 0, -20], [30, 20, 0], [60, 50, 30]]]
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        lambda: SASRec(30, 9, 0.0, 16, num_blocks=2, num_heads=2, rel_pos_bias="per-distance", rel_time_bias="log128"),
+        lambda: HSTU(30, 9, 0.0, 16, num_blocks=2, num_heads=2),
+    ],
+)
+def test_query_times_change_the_output_but_never_reveal_later_items(model):
+    torch.manual_seed(0)
+    m = model().eval()
+    for p in m.parameters():
+        p.data.normal_(0, 0.5)
+    items = torch.randint(1, 31, (2, 8))
+    ts = torch.cumsum(torch.randint(1, 100_000, (2, 8)), dim=1)
+    query = torch.cat([ts[:, 1:], ts[:, -1:] + 5_000_000], dim=1)  # the next item's time
+    with torch.no_grad():
+        own, nxt = m(items, ts), m(items, ts, query_timestamps=query)
+        assert not torch.allclose(own, nxt)  # the query times are used
+        changed = items.clone()
+        changed[:, -1] = items[:, -1] % 30 + 1
+        # a later item's identity still can't reach earlier positions
+        assert torch.allclose(nxt[:, :-1], m(changed, ts, query_timestamps=query)[:, :-1], atol=1e-6)

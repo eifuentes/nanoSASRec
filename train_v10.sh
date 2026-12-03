@@ -6,8 +6,8 @@
 # 16 blocks with 8 heads of 32 dimensions is the shape of Meta's HSTU-large. v5 runs the same
 # sweep for SASRec, so the two lines can be compared at equal depth. See CURRICULUM v10.
 #
-# 16 blocks need more than 24 GB of GPU memory (an A100 80GB works). On Modal, launch that run
-# with NANOSASREC_GPU=A100-80GB (remote.py).
+# 16 blocks peak at about 18 GiB of GPU memory, so the sweep fits on a 24 GB A10 (CURRICULUM v9).
+# The README's 16-block numbers ran on an A100, before the loss skipped padded positions.
 #
 # Usage: bash train_v10.sh [device]
 # Example: bash train_v10.sh cuda

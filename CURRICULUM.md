@@ -11,7 +11,7 @@ A walkthrough of v1 to v10. Each version builds on the one before and has two pa
 - **ReZero**: a gate on each residual branch, one learned number that starts at zero, so every block starts switched off.
 - **HSTU**: Meta's 2024 recommender block, which replaces softmax attention with SiLU attention and a gate.
 - **φ1**: HSTU's nonlinearity on the projections before attention.
-- **A10**: the 24 GB NVIDIA GPU used for the ML-20M runs. The 16-block runs of v10 need more memory and run on an 80 GB A100.
+- **A10**: the 24 GB NVIDIA GPU used for the ML-20M runs. The 16-block runs in v10 used an 80 GB A100, because they ran before the loss skipped padded positions; 16 blocks now fit on an A10.
 
 ## Differences
 
@@ -599,9 +599,11 @@ Meta's config uses 128 negatives. v9 uses 256, eSASRec's number, which did bette
 | v9's recipe (L2, temperature 0.05) | 0.3658 | 0.3752 | 0.3791 | 0.3651 |
 | v8's loss (no L2, temperature 1) | 0.3578 | 0.3677 | 0.3751 | 0.3732 |
 
-- **The number of negatives matters most.** 128 to 256 adds about 1 point with either loss. 512 adds a little more with the recipe (0.3791 against 0.3752 at epoch 50, 0.3832 against 0.3773 at epoch 70), but its negatives take more than an A10's 24 GB, and no published ML-20M setup uses 512, so v9 stays at 256.
+- **The number of negatives matters most.** 128 to 256 adds about 1 point with either loss. 512 adds a little more with the recipe (0.3791 against 0.3752 at epoch 50, 0.3832 against 0.3773 at epoch 70), but no published ML-20M setup uses 512, so v9 stays at 256.
 - **The recipe helps when negatives are drawn per position** (+0.4 to +0.8 points), and hurts with one set per user (-0.8). So the recipe and the sampler go together.
 - **The temperature matters a lot.** At 0.1 instead of 0.05 (256 per position), validation HR@10 drops from 0.3752 to 0.3372.
+
+**Memory.** Per-position negatives are the biggest tensor in training: 256 item embeddings at every position. The loss looks them up only at positions with a real target, about half of them on ML-20M, as Meta's jagged tensors do. On an A10 that cuts a v9 training step from 19.1 to 12.7 GiB and an epoch from about 370s to 300s, and lets 512 negatives (8 blocks) and 16 blocks (256 negatives) fit on one A10. The results don't change: over 10 epochs against the old loss (same seed), the training loss stays within 0.001 and validation HR@10 within 0.1 point, the GPU's usual run-to-run noise ([DETAILS](DETAILS.md#when-a-resumed-run-matches-exactly)). The results in v9 and v10 were trained before this change.
 
 **v8's best details don't carry over.** Under the recipe (128 per position, epoch 70), SwishLayerNorm φ1 adds 0.06 points and learned LayerNorm scales cost 0.20, against +0.47 and +0.26 under v8's loss. So v9 keeps Meta's SiLU and plain LayerNorms.
 
@@ -613,7 +615,7 @@ Meta's config uses 128 negatives. v9 uses 256, eSASRec's number, which did bette
 | v9 (+ training recipe) | 0.3411 | 0.2050 |
 | v7 + the same recipe | **0.3452** | **0.2073** |
 
-The recipe adds 1.0 point to HSTU (validation 0.3787 against 0.3658). It isn't specific to HSTU: v7 trained the same way (`--negatives position --temperature 0.05 --l2-norm`) does at least as well, 0.4 points ahead on test and 0.3 on validation (0.3813 against 0.3787). That validation gap is within what one seed can separate, so we call it a tie. Drawing negatives per position costs time: v9 takes 372s per epoch against v8's 248s.
+The recipe adds 1.0 point to HSTU (validation 0.3787 against 0.3658). It isn't specific to HSTU: v7 trained the same way (`--negatives position --temperature 0.05 --l2-norm`) does at least as well, 0.4 points ahead on test and 0.3 on validation (0.3813 against 0.3787). That validation gap is within what one seed can separate, so we call it a tie. Drawing negatives per position costs time: v9 took 372s per epoch against v8's 248s, before the loss skipped padded positions (about 300s after).
 
 ## v10: Depth
 
@@ -623,7 +625,7 @@ The recipe adds 1.0 point to HSTU (validation 0.3787 against 0.3658). It isn't s
 
 ### Takeaway
 
-v10 runs v9 at 4, 8 and 16 blocks, the way v5 does for SASRec. Meta's ML-20M config uses 4 blocks; the paper's HSTU-large uses 16. The 16-block run needs more than an A10's 24 GB; on Modal, `NANOSASREC_GPU=A100-80GB` picks a larger GPU ([DETAILS](DETAILS.md#remote-training-on-modal)).
+v10 runs v9 at 4, 8 and 16 blocks, the way v5 does for SASRec. Meta's ML-20M config uses 4 blocks; the paper's HSTU-large uses 16. The 16-block runs below used an A100 (`NANOSASREC_GPU=A100-80GB`, [DETAILS](DETAILS.md#remote-training-on-modal)), because they ran before the loss skipped padded positions (v9). A 16-block step now peaks at about 18 GiB, so they fit on an A10.
 
 To see whether depth helps HSTU's layer in particular, v7 also runs with v9's loss at 8 and 16 blocks: `uv run python train_v7.py --device cuda --negatives position --temperature 0.05 --l2-norm`, adding `--blocks 16` for 16.
 

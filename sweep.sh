@@ -21,9 +21,10 @@ declare -a COMMANDS=(
     # The longest runs go first, so they start earliest. The first also warms the data volume
     # (remote.py commits right after preprocessing).
     "python -u train_v9.py --dataset ml-20m"
-    # v10's 16 blocks, and v7 at 16 blocks with v9's loss: more than 24 GB, so an A100 80GB
-    "A100-80GB|python -u train_v9.py --dataset ml-20m --blocks 16"
-    "A100-80GB|python -u train_v7.py --dataset ml-20m --blocks 16 $V9_LOSS"
+    # v10's 16 blocks, and v7 at 16 blocks with v9's loss. The README's numbers ran on an A100 80GB
+    # ("A100-80GB|..."), before the loss skipped padded positions; they now fit on an A10.
+    "python -u train_v9.py --dataset ml-20m --blocks 16"
+    "python -u train_v7.py --dataset ml-20m --blocks 16 $V9_LOSS"
     # v6-v8, and v10's 4 blocks, 100 epochs each
     "python -u train_v6.py --dataset ml-20m"
     "python -u train_v7.py --dataset ml-20m"

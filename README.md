@@ -119,6 +119,8 @@ All rows use the same leave-one-out split, except for how they order interaction
 
 The published models also see more than ours do. Their final models train on the validation item, which our models never see in training, and Zhai et al.'s time bias reads the timestamp of the item being predicted ([PAPERS](PAPERS.md)). Both are information ours don't have.
 
+One difference runs the other way. When ranking, ours and eSASRec's leave out every item in the user's history; Meta's code leaves out only the items in the model's 200-item input window. With Meta's filter, our 8-block v9 and v7 + recipe score 0.3 points of HR@10 lower (0.3381 and 0.3423), so against Zhai et al.'s rows our filter is worth about that much.
+
 At 8 blocks, SASRec with HSTU's bias and recipe ties eSASRec and the re-run HSTU and FuXi-α (0.3452 against 0.3457 to 0.3468). At 16 blocks it reaches 0.3528, below HSTU-large's 0.3556 on a differently ordered split.
 
 ### Reproducibility
@@ -146,10 +148,10 @@ For longer ML-20M runs, `remote.py` can launch any `train_v*.py` script on [Moda
 ```bash
 uv sync --group cloud
 uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m"
-NANOSASREC_GPU=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16"
+NANOSASREC_GPU=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16 --num-negatives 512"
 ```
 
-Jobs run on an A10 (24 GB) unless `NANOSASREC_GPU` names another [Modal GPU](https://modal.com/docs/guide/gpu). 16-block runs need more than 24 GB.
+Jobs run on an A10 (24 GB) unless `NANOSASREC_GPU` names another [Modal GPU](https://modal.com/docs/guide/gpu). An A10 fits every version up to 16 blocks with 256 negatives.
 
 You can also use a regular GPU VM from providers like [Lambda](https://lambda.ai/instances), [Lightning AI](https://lightning.ai/), or any cloud where `uv sync` can run. This project is not sponsored. [DETAILS.md](DETAILS.md#remote-training-on-modal) has tips for running several Modal jobs at once.
 

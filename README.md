@@ -52,7 +52,7 @@ A hand-picked test user, scored by v4 on ML-1M. The model never trains on the gr
 | `train_v5.sh` | Depth and block-wiring ablation (2/4/8/16 blocks) | ML-20M | Depth helps with pre-LN blocks; the original code's wiring fails to train from 8 blocks |
 | `train_v6.py` | Gated residuals (ReZero) | ML-20M | 8 blocks with ReZero match 16 blocks without it |
 | `train_v7.py` | Relative position + time bias, from HSTU | ML-20M | Adds 1.3 points of HR@10 to SASRec |
-| `train_v8.py` | HSTU's layer, as Meta's code writes it | ML-20M | Behind SASRec's layer with the same bias and loss |
+| `train_v8.py` | HSTU's layer | ML-20M | Behind SASRec's layer with the same bias and loss |
 | `train_v9.py` | HSTU's training recipe: L2 norm, temperature, negatives per position | ML-20M | Adds 1.0 point to HSTU and 0.7 to SASRec |
 | `train_v10.sh` | HSTU depth sweep (4/8/16 blocks) | ML-20M | Depth helps; SASRec with HSTU's bias and recipe keeps up |
 
@@ -128,7 +128,7 @@ The published models also see more than ours do. Their final models train on the
 - **Training on the validation item is worth little:** 0.2 points for v9 and 0.4 for v7 + recipe. With it, v7 + recipe at 8 blocks scores 0.3491, against 0.3457 to 0.3468 for eSASRec and the re-run HSTU and FuXi-α.
 - **Reading the predicted item's timestamp is worth a lot:** 2.7 points on test, and 2.6 on validation (0.4051 against 0.3787). In a live system that timestamp is the time of the request, so it suits retrieval. It is opt-in in `train_v7.py` and `train_v9.py`. We haven't checked why it helps this much; [#45](https://github.com/eifuentes/nanoSASRec/issues/45) plans that study before making it the default. Zhai et al.'s rows get this help, and our default rows don't.
 
-One difference runs the other way. When ranking, ours and eSASRec's leave out every item in the user's history; Meta's code leaves out only the items in the model's 200-item input window. With Meta's filter, our 8-block v9 and v7 + recipe score 0.3 points of HR@10 lower (0.3381 and 0.3423), so against Zhai et al.'s rows our filter is worth about that much.
+One difference runs the other way. When ranking, ours and eSASRec's leave out every item in the user's history; HSTU's leaves out only the items in the model's 200-item input window. With HSTU's filter, our 8-block v9 and v7 + recipe score 0.3 points of HR@10 lower (0.3381 and 0.3423), so against Zhai et al.'s rows our filter is worth about that much.
 
 At 8 blocks, SASRec with HSTU's bias and recipe ties eSASRec and the re-run HSTU and FuXi-α (0.3452 against 0.3457 to 0.3468). At 16 blocks it reaches 0.3528, below HSTU-large's 0.3556 on a differently ordered split.
 

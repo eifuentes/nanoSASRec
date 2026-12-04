@@ -12,7 +12,7 @@ Before running several ML-20M jobs at once, with `sweep.sh` or by hand, run one 
 
 ## TF32
 
-v6+ (every script built on the `sasrec/` package) turn on TF32 matrix multiplies on CUDA (`--tf32`, on by default), as Meta's HSTU configs do (`enable_tf32 = True`). TF32 keeps float32's range but rounds the inputs of each multiply to 10 mantissa bits. On the A10, its peak throughput is about twice float32's, and results change only in their last digits. `--no-tf32` turns it off. It has no effect on CPU or Apple GPUs. `train_v4.py` (v4 and v5) runs in plain float32.
+v6+ (every script built on the `sasrec/` package) turn on TF32 matrix multiplies on CUDA (`--tf32`, on by default), as HSTU's ML-20M setup does. TF32 keeps float32's range but rounds the inputs of each multiply to 10 mantissa bits. On the A10, its peak throughput is about twice float32's, and results change only in their last digits. `--no-tf32` turns it off. It has no effect on CPU or Apple GPUs. `train_v4.py` (v4 and v5) runs in plain float32.
 
 ## Checkpoints
 

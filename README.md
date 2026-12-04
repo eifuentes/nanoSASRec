@@ -14,7 +14,7 @@ This matters because real user behavior is *streaky*. People shop in projects, w
 
 Sequential recommendation models the *order* of a user's actions. GRU4Rec (2016) brought RNNs to it, and Transformers turned out to be better at it. **SASRec** (Kang & McAuley, 2018) was the first to apply a causal Transformer decoder to item sequences.
 
-This project builds up SASRec from its original framing all the way to its HSTU variant, one component at a time. Each step makes a change, measures what it does, and cites the paper behind it. To use LLMs as an analogy: if SASRec is the original Transformer, HSTU is GPT-2. Same model lineage, but with the refinements that unlocked scaling laws. By v10 you'll understand causal self-attention, loss design for large catalogs, how depth scales, and which production techniques do and don't transfer to a public benchmark.
+This project builds up SASRec from its original framing all the way to its HSTU variant, one component at a time. Each step makes a change, measures what it does, and cites the paper behind it. To use LLMs as an analogy: if SASRec is the original Transformer, HSTU is a later, production-scale descendant. This repo tests which of HSTU's changes actually move the numbers on a public benchmark. By v10 you'll understand causal self-attention, loss design for large catalogs, how depth scales, and which production techniques do and don't transfer to a public benchmark.
 
 ## Quick start
 
@@ -22,9 +22,10 @@ This project builds up SASRec from its original framing all the way to its HSTU 
 uv sync
 uv run python data.py --dataset ml-1m
 uv run python train_v1.py --epochs 200 --eval-every 20 --device mps  # or cpu, cuda
+# v5 onward train on MovieLens 20M: uv run python data.py --dataset ml-20m
 ```
 
-Train v1 on MovieLens 1M in about 8 minutes on a MacBook GPU (`mps`). The [Versions](#versions) table below shows how the curriculum progresses, and [CURRICULUM.md](CURRICULUM.md) walks through every version: the command, the output, the numbers, and what works, what doesn't, and why. The 8-block ML-20M versions take about 5 to 10 hours for 100 epochs on one A10 GPU.
+Train v1 on MovieLens 1M in about 8 minutes on a MacBook GPU (`mps`). The [Versions](#versions) table below shows how the curriculum progresses, and [CURRICULUM.md](CURRICULUM.md) walks through every version: the command, the numbers, and what works, what doesn't, and why. The 8-block ML-20M versions take about 5 to 10 hours for 100 epochs on one A10 GPU.
 
 Needs Python 3.12+ and PyTorch 2.7+. No frameworks, no config systems, no custom CUDA kernels.
 
@@ -52,13 +53,13 @@ A hand-picked test user, scored by v4 on ML-1M. The model never trains on the gr
 | `train_v5.sh` | Depth and block-wiring ablation (2/4/8/16 blocks) | ML-20M | Depth helps with pre-LN blocks; the original code's wiring fails to train from 8 blocks |
 | `train_v6.py` | Gated residuals (ReZero) | ML-20M | 8 blocks with ReZero match 16 blocks without it |
 | `train_v7.py` | Relative position + time bias, from HSTU | ML-20M | Adds 1.3 points of HR@10 to SASRec |
-| `train_v8.py` | HSTU's layer | ML-20M | Behind SASRec's layer with the same bias and loss |
+| `train_v8.py` | HSTU's layer | ML-20M | Behind SASRec's layer with the same loss |
 | `train_v9.py` | HSTU's training recipe: L2 norm, temperature, negatives per position | ML-20M | Adds 1.0 point to HSTU and 0.7 to SASRec |
 | `train_v10.sh` | HSTU depth sweep (4/8/16 blocks) | ML-20M | Depth helps; SASRec with HSTU's bias and recipe keeps up |
 
 Each version is runnable independently. Read v1-v10 in order for the full progression, or jump to any version. The terms in the table are defined in [CURRICULUM.md](CURRICULUM.md#terms).
 
-`train_v11.py` is an appendix experiment for Dense All Action loss. It is useful context, but not part of the official curriculum path.
+`train_v11.py` is an appendix experiment for Dense All Action loss ([CURRICULUM](CURRICULUM.md#appendix-dense-all-action)). It is useful context, but not part of the official curriculum path.
 
 ## Datasets
 
@@ -67,7 +68,7 @@ Each version is runnable independently. Read v1-v10 in order for the full progre
 | ML-1M | Curriculum baseline | 6,040 | 3,416 | 165.5 | v1-v4 |
 | ML-20M | Benchmark target | 138,493 | 26,744 | 144.4 | v5-v10 |
 
-- **ML-1M** follows the SASRec (Kang & McAuley 2018) and BERT4Rec (Petrov & Macdonald 2022) protocol: 5-core filtering, which repeatedly drops users and items with fewer than 5 interactions, leaving 3,416 of the 3,706 movies.
+- **ML-1M** follows the SASRec (Kang & McAuley 2018) protocol, as used in the BERT4Rec replicability study (Petrov & Macdonald 2022): 5-core filtering, which repeatedly drops users and items with fewer than 5 interactions, leaving 3,416 of the 3,706 movies.
 - **ML-20M** follows the HSTU (Zhai et al. 2024) and eSASRec (Tikhonovich et al. 2025) protocol: no filtering, so the full 26,744-item catalog is kept.
 
 In both, each user's history is sorted by time, and interactions with tied timestamps keep the order of the source file.
@@ -95,7 +96,7 @@ Full-catalog test metrics on ML-20M (dim 256, 8 heads, 100 epochs, seed 42): eve
 | v10 | v9 at 16 blocks | 16 | 0.3472 | 0.2095 |
 | **v7 + v9's recipe** | **SASRec's layer, HSTU's bias and recipe** | **16** | **0.3528** | **0.2128** |
 
-Every row is one seed (42). Measured earlier on v7 and v9 over seeds 42-44, the seed-to-seed spread is about 0.1 points of HR@10, so we treat gaps under about 0.3 points as ties. Models are picked on validation, never on test. [CURRICULUM.md](CURRICULUM.md) has the validation numbers and the ablations behind each step.
+Every row is one seed (42). Measured earlier on v7 and v9 over seeds 42-44, the seed-to-seed spread is about 0.1 points of HR@10, so we treat gaps under about 0.3 points as ties, judged on validation, where models are picked. Models are never picked on test. [CURRICULUM.md](CURRICULUM.md) has the validation numbers and the ablations behind each step.
 
 The main finding: SASRec with HSTU's relative bias and training recipe matches HSTU at 8 blocks and is slightly ahead at 16. HSTU's layer on its own is behind SASRec's (v8 against v7). On ML-20M, HSTU's gains come from its bias, its recipe and depth.
 
@@ -103,7 +104,7 @@ Published results on the full 26,744-item ML-20M catalog:
 
 | Method | Tied timestamps | Source | HR@10 | NDCG@10 |
 |--------|-----------------|--------|-------|---------|
-| **v7 + v9's recipe (16 blocks)** | file order | this repo | **0.3528** | **0.2128** |
+| v7 + v9's recipe (16 blocks) | file order | this repo | 0.3528 | 0.2128 |
 | v10 (HSTU, 16 blocks) | file order | this repo | 0.3472 | 0.2095 |
 | v7 + v9's recipe (8 blocks) | file order | this repo | 0.3452 | 0.2073 |
 | v9 (HSTU, 8 blocks) | file order | this repo | 0.3411 | 0.2050 |
@@ -111,13 +112,13 @@ Published results on the full 26,744-item ML-20M catalog:
 | eSASRec (8 blocks) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3457 | 0.2107 |
 | HSTU (8 blocks, re-run) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3464 | 0.2040 |
 | FuXi-α (8 blocks, re-run) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3468 | 0.2043 |
-| SASRec | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu-2022-2024) | 0.2889 | 0.1621 |
-| HSTU (4 blocks) | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu-2022-2024) | 0.3273 | 0.1895 |
-| HSTU-large (16 blocks) | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu-2022-2024) | 0.3556 | 0.2098 |
+| SASRec | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.2889 | 0.1621 |
+| HSTU (4 blocks) | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.3273 | 0.1895 |
+| HSTU-large (16 blocks) | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.3556 | 0.2098 |
 
 All rows use the same leave-one-out split, except for how they order interactions that share a timestamp. Ours and eSASRec's keep the order of the source file. HSTU's preprocessing reorders them, which changes about 25% of the test targets, so the reordered rows aren't directly comparable.
 
-The published models also see more than ours do. Their final models train on the validation item, which our models never see in training, and Zhai et al.'s time bias reads the timestamp of the item being predicted ([PAPERS](PAPERS.md)). Ours don't by default. We measured each once (8 blocks, 100 epochs, seed 42, commit `eae5178`):
+The published models also see more than ours do. Their final models train on the validation item, which our models never see in training, and Zhai et al.'s time bias reads the timestamp of the item being predicted ([PAPERS](PAPERS.md)). Ours don't by default. We measured each once (8 blocks, 100 epochs, seed 42; the "none" row is the `9bb88c6` run above, the others ran at `eae5178`):
 
 | Change | v9 HR@10 | v7 + recipe HR@10 |
 |--------|----------|-------------------|
@@ -130,11 +131,11 @@ The published models also see more than ours do. Their final models train on the
 
 One difference runs the other way. When ranking, ours and eSASRec's leave out every item in the user's history; HSTU's leaves out only the items in the model's 200-item input window. With HSTU's filter, our 8-block v9 and v7 + recipe score 0.3 points of HR@10 lower (0.3381 and 0.3423), so against Zhai et al.'s rows our filter is worth about that much.
 
-At 8 blocks, SASRec with HSTU's bias and recipe ties eSASRec and the re-run HSTU and FuXi-α (0.3452 against 0.3457 to 0.3468). At 16 blocks it reaches 0.3528, below HSTU-large's 0.3556 on a differently ordered split.
+At 8 blocks, SASRec with HSTU's bias and recipe ties eSASRec and the re-run HSTU and FuXi-α on HR@10 (0.3452 against 0.3457 to 0.3468). On NDCG@10, eSASRec is ahead (0.2107 against 0.2073) and the re-run HSTU and FuXi-α are behind (0.2040, 0.2043). At 16 blocks it reaches 0.3528, below HSTU-large's 0.3556 on a differently ordered split.
 
 ### Reproducibility
 
-Every ML-20M version trains with the same settings, the defaults in `train_v6.py` to `train_v9.py`:
+Every ML-20M version from v6 on trains with these settings, the defaults in `train_v6.py` to `train_v9.py`; v5 passes the same flags to `train_v4.py`:
 
 ```
 --dim 256 --blocks 8 --heads 8      # embedding size, attention blocks, heads
@@ -144,7 +145,7 @@ Every ML-20M version trains with the same settings, the defaults in `train_v6.py
 --epochs 100 --seed 42
 ```
 
-v6 adds a ReZero gate to every residual branch (`--residual-gate rezero`). v7 adds relative position and time bias (`--rel-pos-bias per-distance --rel-time-bias log128`; either can be `none`, and a dataset without timestamps needs `--rel-time-bias none`) and keeps absolute positions. v8 swaps in HSTU's layer. v9 adds HSTU's training recipe: `--negatives position --temperature 0.05 --l2-norm`, flags v7 and v8 accept too. v6+ run matrix multiplies in TF32 on CUDA; `--no-tf32` turns it off ([DETAILS](DETAILS.md#tf32)). A finished run resumes from its checkpoint when run again with a larger `--epochs`. Each version's full command, including the v5 and v10 sweeps, is under **Run** in [CURRICULUM.md](CURRICULUM.md).
+v6 adds a ReZero gate to every residual branch (`--residual-gate rezero`). v7 adds relative position and time bias (`--rel-pos-bias per-distance --rel-time-bias log128`; either can be `none`, and a dataset without timestamps needs `--rel-time-bias none`) and keeps absolute positions. v8 swaps in HSTU's layer. v9 adds HSTU's training recipe: `--negatives position --temperature 0.05 --l2-norm`. v7 and v8 accept the same flags, but there `--l2-norm` keeps the final LayerNorm, which v9 drops. v6+ run matrix multiplies in TF32 on CUDA; `--no-tf32` turns it off ([DETAILS](DETAILS.md#tf32)). A finished run resumes from its checkpoint when run again with a larger `--epochs`. Each version's full command, including the v5 and v10 sweeps, is under **Run** in [CURRICULUM.md](CURRICULUM.md).
 
 ## Papers
 
@@ -160,7 +161,7 @@ uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20
 REMOTE_GPU_TYPE=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16 --num-negatives 512"
 ```
 
-Jobs run on an A10 (24 GB) unless `REMOTE_GPU_TYPE` names another [Modal GPU](https://modal.com/docs/guide/gpu). An A10 fits every version up to 16 blocks with 256 negatives.
+Jobs run on an A10 (24 GB) unless `REMOTE_GPU_TYPE` names another [Modal GPU](https://modal.com/docs/guide/gpu). An A10 fits every version up to 16 blocks with 256 negatives. `--cmd` must pass `--dataset`. `bash sweep.sh` launches every ML-20M benchmark run this way.
 
 You can also use a regular GPU VM from providers like [Lambda](https://lambda.ai/instances), [Lightning AI](https://lightning.ai/), or any cloud where `uv sync` can run. This project is not sponsored. [DETAILS.md](DETAILS.md#remote-training-on-modal) has tips for running several Modal jobs at once.
 

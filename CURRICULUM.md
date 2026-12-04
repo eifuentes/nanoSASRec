@@ -73,53 +73,53 @@ In training, each position predicts the next item. E is never a training target,
 
 ### Output
 
-```bash
+```text
 Number Users: 6,040
 Number Items: 3,416
 Dataset Lengths: 6040 6040 6040
 Model parameters: 211,500
 Estimate batches per epoch: 47
-[03:39:25] [Epoch 1/200] Avg loss: 5.2743 | Avg P(pos): 0.5329
-[03:39:27] [Epoch 2/200] Avg loss: 3.8044 | Avg P(pos): 0.5687
-[03:39:28] [Epoch 3/200] Avg loss: 2.7431 | Avg P(pos): 0.5634
-[03:39:30] [Epoch 4/200] Avg loss: 2.1077 | Avg P(pos): 0.5583
-[03:39:32] [Epoch 5/200] Avg loss: 1.7435 | Avg P(pos): 0.5584
+[05:18:09] [Epoch 1/200] Avg loss: 5.1204 | Avg P(pos): 0.5452
+[05:18:14] [Epoch 2/200] Avg loss: 3.5803 | Avg P(pos): 0.6073
+[05:18:19] [Epoch 3/200] Avg loss: 2.6005 | Avg P(pos): 0.6300
+[05:18:24] [Epoch 4/200] Avg loss: 1.9927 | Avg P(pos): 0.6468
+[05:18:29] [Epoch 5/200] Avg loss: 1.6545 | Avg P(pos): 0.6535
 ...
-[03:40:07] [Epoch 20/200] Avg loss: 1.0641 | Avg P(pos): 0.6203 | HR@10: 0.4396 NDCG@10: 0.2417
-[03:40:52] [Epoch 40/200] Avg loss: 0.9954 | Avg P(pos): 0.6032 | HR@10: 0.4454 NDCG@10: 0.2419
-[03:41:38] [Epoch 60/200] Avg loss: 0.8853 | Avg P(pos): 0.6050 | HR@10: 0.5399 NDCG@10: 0.3020
-[03:42:24] [Epoch 80/200] Avg loss: 0.8148 | Avg P(pos): 0.6111 | HR@10: 0.6013 NDCG@10: 0.3481
-[03:43:10] [Epoch 100/200] Avg loss: 0.7498 | Avg P(pos): 0.6140 | HR@10: 0.6627 NDCG@10: 0.3932
-[03:43:57] [Epoch 120/200] Avg loss: 0.7109 | Avg P(pos): 0.6134 | HR@10: 0.6919 NDCG@10: 0.4178
-[03:44:42] [Epoch 140/200] Avg loss: 0.6713 | Avg P(pos): 0.6269 | HR@10: 0.7139 NDCG@10: 0.4437
-[03:45:28] [Epoch 160/200] Avg loss: 0.6383 | Avg P(pos): 0.6281 | HR@10: 0.7397 NDCG@10: 0.4668
-[03:46:13] [Epoch 180/200] Avg loss: 0.6164 | Avg P(pos): 0.6375 | HR@10: 0.7568 NDCG@10: 0.4877
-[03:46:58] [Epoch 200/200] Avg loss: 0.6040 | Avg P(pos): 0.6405 | HR@10: 0.7661 NDCG@10: 0.4979
-[03:47:07] [Epochs 200] Test metrics: HR@10: 0.7356 NDCG@10: 0.4737
+[05:19:56] [Epoch 20/200] Avg loss: 1.0374 | Avg P(pos): 0.6652 | HR@10: 0.4315 NDCG@10: 0.2384
+[05:21:27] [Epoch 40/200] Avg loss: 0.9867 | Avg P(pos): 0.6679 | HR@10: 0.4389 NDCG@10: 0.2436
+[05:22:48] [Epoch 60/200] Avg loss: 0.9018 | Avg P(pos): 0.7079 | HR@10: 0.5238 NDCG@10: 0.2928
+[05:24:01] [Epoch 80/200] Avg loss: 0.8257 | Avg P(pos): 0.7362 | HR@10: 0.5886 NDCG@10: 0.3362
+[05:25:10] [Epoch 100/200] Avg loss: 0.7659 | Avg P(pos): 0.7585 | HR@10: 0.6459 NDCG@10: 0.3777
+[05:26:14] [Epoch 120/200] Avg loss: 0.7075 | Avg P(pos): 0.7795 | HR@10: 0.6939 NDCG@10: 0.4146
+[05:27:15] [Epoch 140/200] Avg loss: 0.6725 | Avg P(pos): 0.7910 | HR@10: 0.7162 NDCG@10: 0.4379
+[05:28:15] [Epoch 160/200] Avg loss: 0.6466 | Avg P(pos): 0.7995 | HR@10: 0.7368 NDCG@10: 0.4596
+[05:29:13] [Epoch 180/200] Avg loss: 0.6134 | Avg P(pos): 0.8106 | HR@10: 0.7493 NDCG@10: 0.4753
+[05:30:09] [Epoch 200/200] Avg loss: 0.5885 | Avg P(pos): 0.8190 | HR@10: 0.7641 NDCG@10: 0.4975
+[05:30:18] [Epochs 200] Test metrics: HR@10: 0.7348 NDCG@10: 0.4761
 
   Prediction demo (user 1):
     Recent history:  Bug's Life, A (1998), Antz (1998), Hunchback of Notre Dame, The (1996), Hercules (1997), Mulan (1998)
     Ground truth:    Pocahontas (1995)
     Model top-10:
-       1. Lady and the Tramp (1955)
-       2. Lion King, The (1994)
-       3. Little Mermaid, The (1989)
-       4. Babe (1995)
-       5. Shakespeare in Love (1998)
-       6. Jungle Book, The (1967)
-       7. Fantasia (1940)
-       8. Robin Hood (1973)
-       9. Groundhog Day (1993)
-      10. West Side Story (1961)
+       1. Babe (1995)
+       2. South Park: Bigger, Longer and Uncut (1999)
+       3. Groundhog Day (1993)
+       4. American Beauty (1999)
+       5. Willy Wonka and the Chocolate Factory (1971)
+       6. Muppet Movie, The (1979)
+       7. Little Mermaid, The (1989)
+       8. Lady and the Tramp (1955)
+       9. Lion King, The (1994)
+      10. Chicken Run (2000)
 ```
 
 ### Takeaway
 
 **What we built.** A causal Transformer decoder (SASRec) trained with binary cross-entropy loss and 1 negative per positive, evaluated with leave-one-out ranking against 100 random negatives. Each position attends to the items before it and predicts the next one, so a sequence gives one training signal per position, not one per user.
 
-**What the metrics mean.** Validation HR@10 = 0.77 means that for 77% of users, the model ranked the actual next item in the top 10 of 101 candidates. NDCG@10 = 0.50 means that when it did, the item tended to land around position 2, not position 10.
+**What the metrics mean.** Validation HR@10 = 0.76 means that for 76% of users, the model ranked the actual next item in the top 10 of 101 candidates. NDCG@10 = 0.50 means that when it did, the item tended to land around position 2, not position 10.
 
-**What's wrong: overconfidence.** BCE treats each item as its own yes/no question, "is this the next item?", and with one negative it only has to tell the true item apart from one random item. That is an easy question, so the model learns to say yes freely. Avg P(pos) ends at 0.64: on average the model is 64% sure the true item is next, even though it is one of 3,416 candidates, where a guess would be right about 0.03% of the time (1 in 3,416). Nothing in the loss makes candidates compete with each other, so the model can score many items about as high as the true one. That competition is what v2 adds.
+**What's wrong: overconfidence.** BCE treats each item as its own yes/no question, "is this the next item?", and with one negative it only has to tell the true item apart from one random item. That is an easy question, so the model learns to say yes freely. Avg P(pos), averaged over real targets, ends at 0.82: on average the model is 82% sure the true item is next, even though it is one of 3,416 candidates, where a guess would be right about 0.03% of the time (1 in 3,416). Nothing in the loss makes candidates compete with each other, so the model can score many items about as high as the true one. That competition is what v2 adds.
 
 ## v2: Sampled Softmax Loss
 
@@ -129,44 +129,44 @@ Estimate batches per epoch: 47
 
 ### Output
 
-```bash
+```text
 Number Users: 6,040
 Number Items: 3,416
 Dataset Lengths: 6040 6040 6040
 Model parameters: 211,500
 Estimate batches per epoch: 47
-[04:10:27] [Epoch 1/200] Avg loss: 18.3133
-[04:10:29] [Epoch 2/200] Avg loss: 12.3495
-[04:10:30] [Epoch 3/200] Avg loss: 9.2268
-[04:10:32] [Epoch 4/200] Avg loss: 7.5412
-[04:10:33] [Epoch 5/200] Avg loss: 6.5564
+[05:30:21] [Epoch 1/200] Avg loss: 17.8311 (~0.0% correct)
+[05:30:23] [Epoch 2/200] Avg loss: 11.9883 (~0.0% correct)
+[05:30:24] [Epoch 3/200] Avg loss: 9.0960 (~0.0% correct)
+[05:30:26] [Epoch 4/200] Avg loss: 7.4636 (~0.1% correct)
+[05:30:27] [Epoch 5/200] Avg loss: 6.5637 (~0.1% correct)
 ...
-[04:11:05] [Epoch 20/200] Avg loss: 4.7616 | HR@10: 0.4366 NDCG@10: 0.2424
-[04:11:44] [Epoch 40/200] Avg loss: 4.5558 | HR@10: 0.4656 NDCG@10: 0.2591
-[04:12:23] [Epoch 60/200] Avg loss: 4.0385 | HR@10: 0.6321 NDCG@10: 0.3816
-[04:13:02] [Epoch 80/200] Avg loss: 3.7089 | HR@10: 0.6990 NDCG@10: 0.4449
-[04:13:41] [Epoch 100/200] Avg loss: 3.4710 | HR@10: 0.7361 NDCG@10: 0.4869
-[04:14:20] [Epoch 120/200] Avg loss: 3.3255 | HR@10: 0.7565 NDCG@10: 0.5151
-[04:14:59] [Epoch 140/200] Avg loss: 3.2366 | HR@10: 0.7684 NDCG@10: 0.5361
-[04:15:37] [Epoch 160/200] Avg loss: 3.1603 | HR@10: 0.7775 NDCG@10: 0.5487
-[04:16:17] [Epoch 180/200] Avg loss: 3.0888 | HR@10: 0.7866 NDCG@10: 0.5566
-[04:16:57] [Epoch 200/200] Avg loss: 3.0405 | HR@10: 0.7922 NDCG@10: 0.5699
-[04:17:06] [Epochs 200] Test metrics: HR@10: 0.7672 NDCG@10: 0.5471
+[05:30:57] [Epoch 20/200] Avg loss: 4.7700 (~0.8% correct) | HR@10: 0.4344 NDCG@10: 0.2396
+[05:31:35] [Epoch 40/200] Avg loss: 4.5801 (~1.0% correct) | HR@10: 0.4641 NDCG@10: 0.2547
+[05:32:13] [Epoch 60/200] Avg loss: 4.1059 (~1.6% correct) | HR@10: 0.6162 NDCG@10: 0.3663
+[05:32:51] [Epoch 80/200] Avg loss: 3.8167 (~2.2% correct) | HR@10: 0.6757 NDCG@10: 0.4225
+[05:33:29] [Epoch 100/200] Avg loss: 3.5781 (~2.8% correct) | HR@10: 0.7194 NDCG@10: 0.4709
+[05:34:08] [Epoch 120/200] Avg loss: 3.3855 (~3.4% correct) | HR@10: 0.7392 NDCG@10: 0.5017
+[05:34:46] [Epoch 140/200] Avg loss: 3.2820 (~3.8% correct) | HR@10: 0.7627 NDCG@10: 0.5235
+[05:35:24] [Epoch 160/200] Avg loss: 3.1922 (~4.1% correct) | HR@10: 0.7712 NDCG@10: 0.5407
+[05:36:02] [Epoch 180/200] Avg loss: 3.1098 (~4.5% correct) | HR@10: 0.7861 NDCG@10: 0.5605
+[05:36:41] [Epoch 200/200] Avg loss: 3.0742 (~4.6% correct) | HR@10: 0.7978 NDCG@10: 0.5665
+[05:36:49] [Epochs 200] Test metrics: HR@10: 0.7656 NDCG@10: 0.5447
 
   Prediction demo (user 1):
     Recent history:  Bug's Life, A (1998), Antz (1998), Hunchback of Notre Dame, The (1996), Hercules (1997), Mulan (1998)
     Ground truth:    Pocahontas (1995)
     Model top-10:
        1. Lion King, The (1994)
-       2. Prince of Egypt, The (1998)
-       3. Rescuers Down Under, The (1990)
-       4. Sleeping Beauty (1959)
-       5. Jungle Book, The (1967)
-       6. Little Mermaid, The (1989)
-       7. Pinocchio (1940)
-       8. 101 Dalmatians (1961)
-       9. Fantasia (1940)
-      10. Alice in Wonderland (1951)
+       2. Little Mermaid, The (1989)
+       3. Lady and the Tramp (1955)
+       4. Jungle Book, The (1967)
+       5. Peter Pan (1953)
+       6. Anastasia (1997)
+       7. Rescuers Down Under, The (1990)
+       8. Alice in Wonderland (1951)
+       9. Sleeping Beauty (1959)
+      10. Charlotte's Web (1973)
 ```
 
 ### Takeaway
@@ -175,13 +175,13 @@ Estimate batches per epoch: 47
 
 **What sampled softmax does differently.** Instead of a separate yes/no question for each candidate (BCE), sampled softmax asks "which of these 257 items is the correct next one?" The positive competes directly against 256 negatives in one softmax. The probabilities must sum to 1, so the model can't say yes to everything: pushing one item up pushes the others down.
 
-**Why the loss doesn't go to zero.** v2's loss dropped from 18.3 to 3.04 and was still falling slowly. That is expected. A model that spreads probability evenly over the 257 candidates has loss -log(1/257) ≈ 5.55, so 3.04 is well below chance. It can't reach zero, because picking the one true item out of 257 is genuinely uncertain. v1's BCE has no such floor and kept heading toward zero.
+**Why the loss doesn't go to zero.** v2's loss dropped from 17.8 to 3.07 and was still falling slowly. That is expected. A model that spreads probability evenly over the 257 candidates has loss -log(1/257) ≈ 5.55, so 3.07 is well below chance. It can't reach zero, because picking the one true item out of 257 is genuinely uncertain. v1's BCE has no such floor and kept heading toward zero.
 
-**Why NDCG improved more than HR.** v1 already put the ground truth in the top 10 of its 101 candidates for 77% of users; its weakness was where in the top 10. v2's candidates compete for probability, which pushes the ground truth toward ranks 1-3, and that is what NDCG rewards: validation NDCG@10 gains 0.072 against 0.026 for HR@10.
+**Why NDCG improved more than HR.** v1 already put the ground truth in the top 10 of its 101 candidates for 76% of users; its weakness was where in the top 10. v2's candidates compete for probability, which pushes the ground truth toward ranks 1-3, and that is what NDCG rewards: validation NDCG@10 gains 0.069 against 0.034 for HR@10.
 
-**Why shared negatives work.** Each user's 256 negatives are reused across all 199 positions in their sequence. An unseen item is unseen at every position, so there's no reason to sample different negatives per position. v2 trains in about the same time as v1 (~7 min) while scoring 256x more candidates.
+**Why shared negatives work.** Each user's 256 negatives are reused across all 199 positions in their sequence. An unseen item is unseen at every position, so there's no reason to sample different negatives per position. v2 trains no slower than v1 (about 7 minutes against 8 to 12 on a MacBook GPU) while scoring 256x more candidates.
 
-**What's still wrong.** Sampled softmax with 256 negatives is better than BCE with 1, but it only approximates a softmax over the full catalog: each step sees 256/3,416 ≈ 7.5% of the items. Petrov & Macdonald (2023) showed that even sampled softmax is somewhat overconfident: its predicted probabilities run higher than the true ones. v3's gBCE takes a different route: it goes back to BCE and corrects the overconfidence directly, by shrinking the positive term according to how few negatives were sampled.
+**What's still wrong.** Sampled softmax with 256 negatives is better than BCE with 1, but it only approximates a softmax over the full catalog: each step sees 256/3,415 ≈ 7.5% of the items. Petrov & Macdonald (2023) showed that even sampled softmax is somewhat overconfident: its predicted probabilities run higher than the true ones. v3's gBCE takes a different route: it goes back to BCE and corrects the overconfidence directly, by shrinking the positive term according to how few negatives were sampled.
 
 ## v3: Generalized BCE Loss
 
@@ -191,33 +191,39 @@ Estimate batches per epoch: 47
 
 ### Output
 
-```bash
+```text
 Number Users: 6,040
 Number Items: 3,416
 Dataset Lengths: 6040 6040 6040
 Model parameters: 211,500
 Estimate batches per epoch: 47
-[05:12:34] [Epoch 1/400] Avg loss: 2.4040 | Avg P(pos): 0.4965
-[05:12:36] [Epoch 2/400] Avg loss: 1.3705 | Avg P(pos): 0.4623
-[05:12:39] [Epoch 3/400] Avg loss: 0.7902 | Avg P(pos): 0.4124
-[05:12:41] [Epoch 4/400] Avg loss: 0.4670 | Avg P(pos): 0.3651
-[05:12:44] [Epoch 5/400] Avg loss: 0.2810 | Avg P(pos): 0.3302
+[05:36:53] [Epoch 1/400] Avg loss: 2.4040 | Avg P(pos): 0.4723
+[05:36:55] [Epoch 2/400] Avg loss: 1.3705 | Avg P(pos): 0.3710
+[05:36:57] [Epoch 3/400] Avg loss: 0.7902 | Avg P(pos): 0.2712
+[05:36:59] [Epoch 4/400] Avg loss: 0.4670 | Avg P(pos): 0.1986
+[05:37:01] [Epoch 5/400] Avg loss: 0.2810 | Avg P(pos): 0.1432
 ...
-[05:13:36] [Epoch 20/400] Avg loss: 0.0090 | Avg P(pos): 0.3313 | HR@10: 0.4320 NDCG@10: 0.2343
-[05:14:45] [Epoch 40/400] Avg loss: 0.0082 | Avg P(pos): 0.4462 | HR@10: 0.4379 NDCG@10: 0.2388
-[05:15:53] [Epoch 60/400] Avg loss: 0.0082 | Avg P(pos): 0.4426 | HR@10: 0.4399 NDCG@10: 0.2419
-[05:16:56] [Epoch 80/400] Avg loss: 0.0081 | Avg P(pos): 0.4404 | HR@10: 0.4444 NDCG@10: 0.2474
-[05:18:04] [Epoch 100/400] Avg loss: 0.0079 | Avg P(pos): 0.3918 | HR@10: 0.4914 NDCG@10: 0.2824
-[05:19:07] [Epoch 120/400] Avg loss: 0.0077 | Avg P(pos): 0.3235 | HR@10: 0.5561 NDCG@10: 0.3258
-[05:20:15] [Epoch 140/400] Avg loss: 0.0075 | Avg P(pos): 0.3237 | HR@10: 0.6071 NDCG@10: 0.3629
-[05:21:25] [Epoch 160/400] Avg loss: 0.0073 | Avg P(pos): 0.3891 | HR@10: 0.6354 NDCG@10: 0.3887
-[05:22:33] [Epoch 180/400] Avg loss: 0.0072 | Avg P(pos): 0.4355 | HR@10: 0.6629 NDCG@10: 0.4217
-[05:23:40] [Epoch 200/400] Avg loss: 0.0070 | Avg P(pos): 0.4540 | HR@10: 0.6935 NDCG@10: 0.4471
-...
-[05:27:13] [Epoch 300/400] Avg loss: 0.0065 | Avg P(pos): 0.4665 | HR@10: 0.7573 NDCG@10: 0.5230
-...
-[05:30:46] [Epoch 400/400] Avg loss: 0.0063 | Avg P(pos): 0.4734 | HR@10: 0.7790 NDCG@10: 0.5498
-[05:30:54] [Epochs 400] Test metrics: HR@10: 0.7596 NDCG@10: 0.5318
+[05:37:42] [Epoch 20/400] Avg loss: 0.0090 | Avg P(pos): 0.0054 | HR@10: 0.4311 NDCG@10: 0.2341
+[05:38:31] [Epoch 40/400] Avg loss: 0.0082 | Avg P(pos): 0.0055 | HR@10: 0.4381 NDCG@10: 0.2393
+[05:39:20] [Epoch 60/400] Avg loss: 0.0082 | Avg P(pos): 0.0056 | HR@10: 0.4397 NDCG@10: 0.2418
+[05:40:09] [Epoch 80/400] Avg loss: 0.0081 | Avg P(pos): 0.0060 | HR@10: 0.4427 NDCG@10: 0.2472
+[05:40:57] [Epoch 100/400] Avg loss: 0.0079 | Avg P(pos): 0.0078 | HR@10: 0.4930 NDCG@10: 0.2837
+[05:41:45] [Epoch 120/400] Avg loss: 0.0077 | Avg P(pos): 0.0111 | HR@10: 0.5584 NDCG@10: 0.3273
+[05:42:31] [Epoch 140/400] Avg loss: 0.0075 | Avg P(pos): 0.0153 | HR@10: 0.6081 NDCG@10: 0.3635
+[05:43:19] [Epoch 160/400] Avg loss: 0.0073 | Avg P(pos): 0.0187 | HR@10: 0.6382 NDCG@10: 0.3894
+[05:44:05] [Epoch 180/400] Avg loss: 0.0071 | Avg P(pos): 0.0223 | HR@10: 0.6609 NDCG@10: 0.4215
+[05:44:51] [Epoch 200/400] Avg loss: 0.0070 | Avg P(pos): 0.0256 | HR@10: 0.6929 NDCG@10: 0.4479
+[05:45:37] [Epoch 220/400] Avg loss: 0.0069 | Avg P(pos): 0.0298 | HR@10: 0.7099 NDCG@10: 0.4685
+[05:46:23] [Epoch 240/400] Avg loss: 0.0068 | Avg P(pos): 0.0335 | HR@10: 0.7228 NDCG@10: 0.4848
+[05:47:09] [Epoch 260/400] Avg loss: 0.0067 | Avg P(pos): 0.0365 | HR@10: 0.7409 NDCG@10: 0.5038
+[05:47:54] [Epoch 280/400] Avg loss: 0.0066 | Avg P(pos): 0.0399 | HR@10: 0.7523 NDCG@10: 0.5154
+[05:48:40] [Epoch 300/400] Avg loss: 0.0065 | Avg P(pos): 0.0415 | HR@10: 0.7583 NDCG@10: 0.5237
+[05:49:27] [Epoch 320/400] Avg loss: 0.0065 | Avg P(pos): 0.0430 | HR@10: 0.7626 NDCG@10: 0.5309
+[05:50:12] [Epoch 340/400] Avg loss: 0.0064 | Avg P(pos): 0.0471 | HR@10: 0.7720 NDCG@10: 0.5367
+[05:50:57] [Epoch 360/400] Avg loss: 0.0064 | Avg P(pos): 0.0476 | HR@10: 0.7786 NDCG@10: 0.5421
+[05:51:42] [Epoch 380/400] Avg loss: 0.0063 | Avg P(pos): 0.0497 | HR@10: 0.7760 NDCG@10: 0.5477
+[05:52:27] [Epoch 400/400] Avg loss: 0.0063 | Avg P(pos): 0.0501 | HR@10: 0.7800 NDCG@10: 0.5503
+[05:52:36] [Epochs 400] Test metrics: HR@10: 0.7579 NDCG@10: 0.5322
 
   Prediction demo (user 1):
     Recent history:  Bug's Life, A (1998), Antz (1998), Hunchback of Notre Dame, The (1996), Hercules (1997), Mulan (1998)
@@ -226,13 +232,13 @@ Estimate batches per epoch: 47
        1. Lion King, The (1994)
        2. Little Mermaid, The (1989)
        3. Lady and the Tramp (1955)
-       4. Peter Pan (1953)
-       5. Jungle Book, The (1967)
-       6. Anastasia (1997)
-       7. Sleeping Beauty (1959)
-       8. Fantasia (1940)
-       9. 101 Dalmatians (1961)
-      10. Pocahontas (1995) <- hit
+       4. Jungle Book, The (1967)
+       5. Peter Pan (1953)
+       6. Fantasia (1940)
+       7. Anastasia (1997)
+       8. Sleeping Beauty (1959)
+       9. Pocahontas (1995) <- hit
+      10. 101 Dalmatians (1961)
 ```
 
 ### Takeaway
@@ -245,18 +251,18 @@ Estimate batches per epoch: 47
 
 | Loss (ML-1M, 256 negatives) | Epochs | Val HR@10 | Val NDCG@10 | Test HR@10 | Test NDCG@10 |
 |-----------------------------|--------|-----------|-------------|------------|--------------|
-| v2: sampled softmax | 200 | 0.7922 | 0.5699 | 0.7672 | 0.5471 |
-| plain BCE (`t = 0`, β = 1) | 200 | 0.7270 | 0.4816 | 0.6959 | 0.4586 |
+| v2: sampled softmax | 200 | 0.7978 | 0.5665 | 0.7656 | 0.5447 |
+| plain BCE (`t = 0`, β = 1) | 200 | 0.7311 | 0.4842 | 0.6982 | 0.4591 |
 | gBCE (`t = 0.75`, β ≈ 0.31) | 200 | 0.6944 | 0.4485 | 0.6704 | 0.4285 |
-| **v3: gBCE (`t = 0.75`)** | **400** | **0.7790** | **0.5498** | **0.7596** | **0.5318** |
+| **v3: gBCE (`t = 0.75`)** | **400** | **0.7800** | **0.5503** | **0.7579** | **0.5322** |
 
 The 200-epoch rows are separate runs, so they differ slightly from epoch 200 of the 400-epoch output above.
 
-The positive is one term out of 257, so the negatives dominate the early gradient. With either BCE variant, validation HR@10 sits near 0.44 for about 80 epochs, about what ranking by popularity scores (0.43), before the model starts using the sequence. (v4's initialization shortens plateaus like this one.) Shrinking the positive term further with β < 1 slows learning again, so at 200 epochs gBCE is behind plain BCE. Given 400 epochs, gBCE reaches sampled softmax on HR@10 (0.7596 against 0.7672) but stays behind on NDCG@10 (0.5318 against 0.5471). The prediction demo shows the difference: at 200 epochs the top 10 is popular 1990s films; at 400 it is Disney animation, with the ground truth at rank 10.
+The positive is one term out of 257, so the negatives dominate the early gradient. With either BCE variant, validation HR@10 sits near 0.44 for about 80 epochs, about what ranking by popularity scores (0.43), before the model starts using the sequence. (v4's initialization shortens plateaus like this one.) Shrinking the positive term further with β < 1 slows learning again, so at 200 epochs gBCE is behind plain BCE. Given 400 epochs, gBCE reaches sampled softmax on HR@10 (0.7579 against 0.7656) but stays behind on NDCG@10 (0.5322 against 0.5447). In the prediction demo, v3's top 10 is Disney animation, with the ground truth at rank 9.
 
 **`t` and the number of negatives work together.** α is the fraction of negatives sampled, so the size of the correction depends on both knobs. With all 3,415 negatives, α = 1 and β = 1 for any `t`: there is nothing to correct. With 256 negatives and `t = 0.75`, β ≈ 0.31. With a single negative, β ≈ 0.25. `num_negatives` sets how big the gap is; `t` sets how much of it to close.
 
-**What calibration buys, and what it doesn't.** gBCE's benefit is in the probability values themselves, which matter when you use a score as a probability, for example multiplying P(purchase) by price to estimate revenue. HR@10 and NDCG@10 only look at the order of the scores, so they can't show it, and neither can `Avg P(pos)`, which ends close for gBCE (0.45) and plain BCE (0.48) at 200 epochs. The paper measures calibration against the full catalog, which this repo doesn't compute.
+**What calibration buys, and what it doesn't.** gBCE's benefit is in the probability values themselves, which matter when you use a score as a probability, for example multiplying P(purchase) by price to estimate revenue. HR@10 and NDCG@10 only look at the order of the scores, so they can't show it. `Avg P(pos)` does move: over real targets at 200 epochs it is 0.026 for gBCE and 0.080 for plain BCE, both with 256 negatives, against 0.82 for v1 with one. More negatives already pull the probabilities down, and gBCE pulls them further. Lower isn't automatically better calibrated, though: calibration compares each probability with how often the item really is next, which the paper measures against the full catalog and this repo doesn't compute.
 
 **Why NDCG trails sampled softmax.** gBCE scores each item on its own, without the competition between candidates that lifted v2's NDCG. If you only care about ranking, sampled softmax is the better and faster choice, which is why v4+ use it.
 
@@ -276,8 +282,8 @@ The positive is one term out of 257, so the negatives dominate the early gradien
 
 | Metric | v2 (SSM) | v4 (SSM + refinements) |
 |--------|----------|------------------------|
-| Val HR@10 (sampled, 100 negatives)* | 0.7922 | 0.8490 |
-| Val NDCG@10 (sampled, 100 negatives)* | 0.5699 | 0.6392 |
+| Val HR@10 (sampled, 100 negatives)* | 0.7978 | 0.8490 |
+| Val NDCG@10 (sampled, 100 negatives)* | 0.5665 | 0.6392 |
 | Val HR@10 (full-catalog) | — | 0.3189 |
 | Val NDCG@10 (full-catalog) | — | 0.1760 |
 | Test HR@10 (full-catalog) | — | 0.3017 |
@@ -328,7 +334,7 @@ Flip both and you have the authors' code. At v4's 2 blocks the choice hardly mat
 
 Others have noticed the mismatch. [pmixer/SASRec.pytorch#47](https://github.com/pmixer/SASRec.pytorch/issues/47) (2025) points it out, and that port has used standard LayerNorm since; they compared at 2 and 3 blocks, where the wirings are close. Many ports still copy the original wiring, among them RecTools' default SASRec layer and the code behind gSASRec. As far as we found, nobody had tied it to SASRec's collapse with depth, which v5 does.
 
-**The lesson.** v1-v3 proved the loss function matters. v4 shows implementation details matter too: +7% HR and +12% NDCG on sampled validation from changes that didn't touch the loss or model capacity. D'Ercoli et al. 2025 documented 2-5% swings from these details individually; they compound.
+**The lesson.** v1-v3 proved the loss function matters. v4 shows implementation details matter too: +6% HR and +13% NDCG on sampled validation from changes that didn't touch the loss or model capacity. D'Ercoli et al. 2025 documented 2-5% swings from these details individually; they compound.
 
 ## v5: Scaling to ML-20M
 

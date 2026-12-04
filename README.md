@@ -25,7 +25,7 @@ uv run python train_v1.py --epochs 200 --eval-every 20 --device mps  # or cpu, c
 # v5 onward train on MovieLens 20M: uv run python data.py --dataset ml-20m
 ```
 
-Train v1 on MovieLens 1M in about 8 minutes on a MacBook GPU (`mps`). The [Versions](#versions) table below shows how the curriculum progresses, and [CURRICULUM.md](CURRICULUM.md) walks through every version: the command, the numbers, and what works, what doesn't, and why. The 8-block ML-20M versions take about 5 to 10 hours for 100 epochs on one A10 GPU.
+Train v1 on MovieLens 1M in about 10 minutes on a MacBook GPU (`mps`). The [Versions](#versions) table below shows how the curriculum progresses, and [CURRICULUM.md](CURRICULUM.md) walks through every version: the command, the numbers, and what works, what doesn't, and why. The 8-block ML-20M versions take about 5 to 10 hours for 100 epochs on one A10 GPU.
 
 Needs Python 3.12+ and PyTorch 2.7+. No frameworks, no config systems, no custom CUDA kernels.
 
@@ -49,7 +49,7 @@ A hand-picked test user, scored by v4 on ML-1M. The model never trains on the gr
 | `train_v1.py` | Vanilla SASRec + BCE loss | ML-1M | BCE overconfidence problem |
 | `train_v2.py` | Sampled softmax loss | ML-1M | Competition between candidates fixes ranking |
 | `train_v3.py` | gBCE loss + calibration | ML-1M | Calibration needs 2x the epochs; sampled softmax still ranks better |
-| `train_v4.py` | Init, reversed positions, dropout, full-catalog eval, block-wiring flags | ML-1M | Implementation details add +12% NDCG on sampled validation |
+| `train_v4.py` | Init, reversed positions, dropout, full-catalog eval, block-wiring flags | ML-1M | Implementation details add +13% NDCG on sampled validation |
 | `train_v5.sh` | Depth and block-wiring ablation (2/4/8/16 blocks) | ML-20M | Depth helps with pre-LN blocks; the original code's wiring fails to train from 8 blocks |
 | `train_v6.py` | Gated residuals (ReZero) | ML-20M | 8 blocks with ReZero match 16 blocks without it |
 | `train_v7.py` | Relative position + time bias, from HSTU | ML-20M | Adds 1.3 points of HR@10 to SASRec |

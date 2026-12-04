@@ -473,7 +473,7 @@ Negative values mean "this item is in the future", and causal masking zeros thos
 
 v7 keeps v6's absolute position embeddings too, as HSTU does (`--no-abs-pos-emb` drops them).
 
-**Which item the time gap is measured from.** Meta's code measures each gap from the item being predicted: `ts[i+1] - ts[j]`. At test time that is the test item's own timestamp, which a real system doesn't have before the user acts. nanoSASRec measures from the query's own item, `ts[i] - ts[j]`, in every version.
+**Which item the time gap is measured from.** Meta's code measures each gap from the item being predicted: `ts[i+1] - ts[j]`. At test time that is the test item's own timestamp, which a real system doesn't have before the user acts. nanoSASRec measures from the query's own item, `ts[i] - ts[j]`, by default in every version. `--time-bias-from next` (v7 and v9) measures from the item being predicted, as Meta does; in a live system, the time of the request can stand in for it. Measured once on v9 (8 blocks, 100 epochs, seed 42), it adds 2.7 points of test HR@10 (0.3685 against 0.3411; validation 0.4051 against 0.3787). The [README](README.md#benchmarks) compares it with the published rows.
 
 **What each piece is worth.** These runs (validation, 8 blocks, seed 42, epoch 70, commit `227780d`) came before v7 settled on its defaults: they bucket both distances and time gaps the way T5 does (Raffel et al. 2020: 16 exact buckets, then 16 log-spaced), use no absolute positions, and train with 512 negatives per user.
 

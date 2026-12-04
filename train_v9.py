@@ -89,12 +89,6 @@ def main():
         help="Where time gaps are measured from. own: each position's own item, ts[i] - ts[j]. next: the item it "
         "predicts, ts[i + 1] - ts[j], as in Meta's code: at serving time, the time of the request (CURRICULUM v7)",
     )
-    parser.add_argument(
-        "--train-on-valid",
-        action="store_true",
-        help="Also train on each user's validation item, as the published results do. Only for comparing with "
-        "them: validation scores would be inflated, so validation is skipped (README Benchmarks)",
-    )
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=10, help="Evaluate every N epochs")
     parser.add_argument("--device", type=str, default="cpu", help="Device to run computation")
@@ -146,11 +140,6 @@ def main():
         user_test_ts,
     ) = load_data(args.data_dir, args.dataset)
     print("Dataset Lengths:", len(user_train), len(user_valid), len(user_test))
-    # --train-on-valid: also train on the validation item, as the published results do
-    train_seqs, train_ts = user_train, user_train_ts
-    if args.train_on_valid:
-        train_seqs = {u: user_train[u] + user_valid[u] for u in user_train}
-        train_ts = {u: user_train_ts[u] + user_valid_ts[u] for u in user_train_ts} if user_train_ts else user_train_ts
     # load titles for future demos
     titles = load_item_titles(args.data_dir, args.dataset, item_id_map)
 
@@ -197,13 +186,13 @@ def main():
             # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
             # each row in batch_size is a sampled user
             batch = sample_batch(
-                train_seqs,
+                user_train,
                 num_users=num_users,
                 num_items=num_items,
                 max_len=args.max_len,
                 batch_size=args.batch_size,
                 num_negs=args.num_negatives if args.negatives == "user" else 0,
-                timestamps=train_ts,
+                timestamps=user_train_ts,
                 # --time-bias-from next also needs each target's timestamp
                 target_timestamps=args.time_bias_from == "next",
             )
@@ -245,8 +234,7 @@ def main():
             epoch_loss += ssml.item()
 
         # log loss and periodically do evaluation
-        # with --train-on-valid the model has trained on the validation items, so validation is skipped
-        if not args.train_on_valid and ((epoch + 1) % args.eval_every == 0 or (epoch + 1) == args.epochs):
+        if (epoch + 1) % args.eval_every == 0 or (epoch + 1) == args.epochs:
             # perform evaluation for HR@K and NDCG@K
             model.eval()
             with torch.no_grad():

@@ -117,16 +117,16 @@ Published results on the full 26,744-item ML-20M catalog:
 
 All rows use the same leave-one-out split, except for how they order interactions that share a timestamp. Ours and eSASRec's keep the order of the source file. HSTU's preprocessing reorders them, which changes about 25% of the test targets, so the reordered rows aren't directly comparable.
 
-The published models also see more than ours do. Their final models train on the validation item, which our models never see in training, and Zhai et al.'s time bias reads the timestamp of the item being predicted ([PAPERS](PAPERS.md)). Ours don't by default. `train_v7.py` and `train_v9.py` can do both with opt-in flags, and we measured each once (8 blocks, 100 epochs, seed 42, commit `eae5178`):
+The published models also see more than ours do. Their final models train on the validation item, which our models never see in training, and Zhai et al.'s time bias reads the timestamp of the item being predicted ([PAPERS](PAPERS.md)). Ours don't by default. We measured each once (8 blocks, 100 epochs, seed 42, commit `eae5178`):
 
-| Flag | v9 HR@10 | v7 + recipe HR@10 |
-|------|----------|-------------------|
+| Change | v9 HR@10 | v7 + recipe HR@10 |
+|--------|----------|-------------------|
 | none (the defaults above) | 0.3411 | 0.3452 |
-| `--train-on-valid` | 0.3430 | 0.3491 |
-| `--time-bias-from next` | 0.3685 | not run |
+| train on the validation item too | 0.3430 | 0.3491 |
+| time gaps from the predicted item (`--time-bias-from next`) | 0.3685 | not run |
 
 - **Training on the validation item is worth little:** 0.2 points for v9 and 0.4 for v7 + recipe. With it, v7 + recipe at 8 blocks scores 0.3491, against 0.3457 to 0.3468 for eSASRec and the re-run HSTU and FuXi-α.
-- **Reading the next item's timestamp is worth a lot:** 2.7 points on test, and 2.6 on validation (0.4051 against 0.3787). We haven't checked why. One likely reason is that MovieLens users often rate many movies in one sitting, so a gap of seconds between the last item and the target says the target belongs to the same sitting. In a live system the request time is known, so the flag is fair for retrieval; how much it helps there depends on the data. Zhai et al.'s rows get this help, and our default rows don't.
+- **Reading the predicted item's timestamp is worth a lot:** 2.7 points on test, and 2.6 on validation (0.4051 against 0.3787). In a live system that timestamp is the time of the request, so it suits retrieval. It is opt-in in `train_v7.py` and `train_v9.py`. We haven't checked why it helps this much; [#45](https://github.com/eifuentes/nanoSASRec/issues/45) plans that study before making it the default. Zhai et al.'s rows get this help, and our default rows don't.
 
 One difference runs the other way. When ranking, ours and eSASRec's leave out every item in the user's history; Meta's code leaves out only the items in the model's 200-item input window. With Meta's filter, our 8-block v9 and v7 + recipe score 0.3 points of HR@10 lower (0.3381 and 0.3423), so against Zhai et al.'s rows our filter is worth about that much.
 

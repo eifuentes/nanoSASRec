@@ -6,7 +6,7 @@ Reference material that the [README](README.md) links to. You don't need it to f
 
 `remote.py` preprocesses the requested dataset, mounts the local training scripts and the `sasrec/` package, adds `--device cuda`, and keeps downloaded data on a _Modal Volume_.
 
-Jobs run on an A10 (24 GB), which fits every version up to 16 blocks with 256 negatives. For more, such as 16 blocks with 512 negatives per position, set `NANOSASREC_GPU` to another [Modal GPU](https://modal.com/docs/guide/gpu), e.g. `NANOSASREC_GPU=A100-80GB`.
+Jobs run on an A10 (24 GB), which fits every version up to 16 blocks with 256 negatives. For more, such as 16 blocks with 512 negatives per position, set `REMOTE_GPU_TYPE` to another [Modal GPU](https://modal.com/docs/guide/gpu), e.g. `REMOTE_GPU_TYPE=A100-80GB`.
 
 Before running several ML-20M jobs at once, with `sweep.sh` or by hand, run one job first and let it finish preprocessing. That fills the shared data volume, so the other jobs don't all try to download and extract the same dataset at once. If dataset processing goes wrong, you may need to wipe the _Modal Volume_.
 

@@ -8,12 +8,12 @@ This gives denser supervision per sequence without changing the model.
 Inspired by PinnerFormer (Pancha et al., KDD 2022) and discussed
 in the HSTU paper (Zhai et al., ICML 2024).
 
-The model architecture and evaluation are unchanged. Dense All Action
-affects training only: the model learns richer representations by
-predicting the next K items, but at inference we still use the last
-position to predict the next item.
+Built on v8: same model and loss settings (256 negatives per user, temperature 1, no L2), so
+the target is the only change. Evaluation is unchanged too: the last position predicts the
+next item. Only 1 of the K targets is the next item, which is what HR@10 measures; CURRICULUM's
+appendix finds Dense All Action 8.5 points behind v8 on it.
 
-Run: `uv run python train_v11.py --device cuda --horizon 10`
+Run: `uv run python train_v11.py --device cuda`
 
 References:
     - Pancha et al., KDD 2022 (arxiv: 2205.04507) - PinnerFormer, Dense All Action loss
@@ -103,6 +103,8 @@ def main():
         user_valid_ts,
         _,
     ) = load_data(args.data_dir, args.dataset)
+    # HSTU's time bias reads timestamps, which data.py writes for both MovieLens datasets
+    assert user_train_ts, "no timestamps in this split: re-run data.py to write them"
     print("Dataset Lengths:", len(user_train), len(user_valid), len(user_test))
     # load titles for future demos
     titles = load_item_titles(args.data_dir, args.dataset, item_id_map)
@@ -152,7 +154,7 @@ def main():
             # Zero out last loops gradient accumulations
             optimizer.zero_grad()
 
-            # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
+            # Sampled input user sequences, causal preserving target positives, and, with --negatives user, one set of negatives per user
             # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
             # each row in batch_size is a sampled user
             input_seq, pos_seq, neg_seq, input_timestamps = sample_batch(
@@ -162,15 +164,15 @@ def main():
                 max_len=args.max_len,
                 batch_size=args.batch_size,
                 num_negs=args.num_negatives,
-                timestamps=user_train_ts,
+                timestamps=user_train_ts or None,  # {} when the split has no timestamps
             )
 
             # Convert numpy int64 arrays to torch LongTensors
             input_seq = torch.as_tensor(input_seq).to(device)  # (batch_size, seq_len)
             pos_seq = torch.as_tensor(pos_seq).to(device)  # (batch_size, seq_len)
             neg_seq = torch.as_tensor(neg_seq).to(device)  # (batch_size, num_negs)
-            assert input_timestamps is not None, "HSTU requires timestamps - re-run data.py to generate them"
-            input_timestamps = torch.as_tensor(input_timestamps).to(device)  # (batch_size, seq_len)
+            if input_timestamps is not None:
+                input_timestamps = torch.as_tensor(input_timestamps).to(device)  # (batch_size, seq_len)
 
             # Determine embeddings for input, positive and negative sequences
             output_embedding_seq = model.forward(
@@ -186,7 +188,7 @@ def main():
             # v1-v10 loss (1 target per position):
             #   position 3 (saw A,B,C) -> predicts D
             #
-            # v11 loss (all future targets per position):
+            # v11 loss (the next K targets per position, K=4 here):
             #   position 3 (saw A,B,C) -> predicts D, E, F, G
             #
             # This gives more gradient signal per sequence.
@@ -202,12 +204,11 @@ def main():
                 output_embedding_seq, neg_embedding_seq.transpose(1, 2)
             )  # (batch_size, seq_len, num_negs)
 
-            # Sampled Softmax loss, memory-efficient formulation:
-            # For each (position i, target j) pair, loss = logsumexp(pos, negs) - pos
-            # Since negatives are shared across all targets for a given position,
-            # precompute their logsumexp once per position instead of per (i,j) pair.
+            # Sampled Softmax loss for each (position i, target j) pair: logsumexp(pos, negs) - pos
+            # The negatives are shared by every target of a position, so their logsumexp is computed
+            # once per position and then combined with each target's score.
             neg_lse = torch.logsumexp(neg_logits_seq, dim=-1)  # (batch_size, seq_len)
-            neg_lse_expanded = neg_lse.unsqueeze(-1).expand_as(dense_pos_logits)  # no new memory
+            neg_lse_expanded = neg_lse.unsqueeze(-1).expand_as(dense_pos_logits)  # a view, no copy yet
             pos_neg_logits = torch.stack(
                 [dense_pos_logits, neg_lse_expanded], dim=-1
             )  # (batch_size, seq_len, seq_len, 2)
@@ -224,10 +225,12 @@ def main():
             #   position 3  [ .    .    .    ✓    ✓  ]   (predicts C, D)
             #   position 4  [ .    .    .    .    ✓  ]   (predicts D only)
             #
-            # Two rules: (1) j >= i (upper triangle, future targets only)
-            #            (2) pos_seq[j] != 0 (target must not be padding)
+            # Three rules: (1) j >= i, within the horizon (future targets only)
+            #              (2) pos_seq[i] != 0 (position i has a real next item, as in v1-v10)
+            #              (3) pos_seq[j] != 0 (target j is not padding)
+            row_valid = (pos_seq != 0).unsqueeze(dim=2)  # (batch_size, seq_len, 1)
             target_valid = (pos_seq != 0).unsqueeze(dim=1)  # (batch_size, 1, seq_len)
-            valid_mask = future_target_mask & target_valid  # (batch_size, seq_len, seq_len)
+            valid_mask = future_target_mask & row_valid & target_valid  # (batch_size, seq_len, seq_len)
 
             # Calculate loss for valid loss values
             loss = loss * valid_mask

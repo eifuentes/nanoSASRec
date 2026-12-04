@@ -7,7 +7,9 @@ The gate implemented so far is ReZero: one learned scalar per sublayer that star
 so each block starts as identity and the model learns how much each block should
 contribute to the residual stream. --residual-gate picks the gate (CURRICULUM v6).
 
-v6 is the first version to import the shared sasrec/ package; v1-v4 are single files.
+v6 is the first version to import the shared sasrec/ package; v1-v4 are single files. Two other
+things change from v5: CUDA matrix multiplies run in TF32 (--no-tf32 turns it off), and only the
+pre-LN block wiring is kept.
 
 Run: `uv run python train_v6.py --device cuda`
 
@@ -173,10 +175,9 @@ def main():
 
             # Calculate Sampled Softmax Loss (SSML)
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
-            # NOTE: the version used below is numerically unstable solution
-            # if any negative scores are large (say > 80), exp(80) overflows float32.
-            # This won't happen in early training but could in later epochs
-            # as the model becomes more confident
+            # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
+            # about 88, and inf / inf gives NaN. It is kept here so v6 changes only the residual gate;
+            # v7 moves to the stable logsumexp form in sasrec/loss.py.
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(

@@ -157,10 +157,10 @@ For longer ML-20M runs, `remote.py` can launch any `train_v*.py` script on [Moda
 ```bash
 uv sync --group cloud
 uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m"
-NANOSASREC_GPU=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16 --num-negatives 512"
+REMOTE_GPU_TYPE=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16 --num-negatives 512"
 ```
 
-Jobs run on an A10 (24 GB) unless `NANOSASREC_GPU` names another [Modal GPU](https://modal.com/docs/guide/gpu). An A10 fits every version up to 16 blocks with 256 negatives.
+Jobs run on an A10 (24 GB) unless `REMOTE_GPU_TYPE` names another [Modal GPU](https://modal.com/docs/guide/gpu). An A10 fits every version up to 16 blocks with 256 negatives.
 
 You can also use a regular GPU VM from providers like [Lambda](https://lambda.ai/instances), [Lightning AI](https://lightning.ai/), or any cloud where `uv sync` can run. This project is not sponsored. [DETAILS.md](DETAILS.md#remote-training-on-modal) has tips for running several Modal jobs at once.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sweep.sh — Launch all benchmark runs on Modal
+# sweep.sh - Launch the ML-20M benchmark runs (and v4 on ML-1M) on Modal
 #
 # Usage: bash sweep.sh            # launch every run
 #        bash sweep.sh --from 2   # start at run 2 (1-based), e.g. after launching run 1 alone as a warm-up
@@ -18,8 +18,8 @@ V9_LOSS="--negatives position --temperature 0.05 --l2-norm"
 
 # Each run goes to Modal's default GPU, an A10 (24 GB), unless it starts with "<gpu>|".
 declare -a COMMANDS=(
-    # The longest runs go first, so they start earliest. The first also warms the data volume
-    # (remote.py commits right after preprocessing).
+    # The longest runs go first, so they start earliest. Launch this one alone first and let it
+    # finish preprocessing (it fills the data volume), then run 'bash sweep.sh --from 2'.
     "python -u train_v9.py --dataset ml-20m"
     # v10's 16 blocks, and v7 at 16 blocks with v9's loss. The README's numbers ran on an A100 80GB
     # ("A100-80GB|..."), before the loss skipped padded positions; they now fit on an A10.
@@ -64,7 +64,7 @@ for entry in "${COMMANDS[@]:START}"; do
         cmd="${entry#*|}"
     fi
     echo "Launching on $gpu: $cmd" | tee -a "$LOG_FILE"
-    NANOSASREC_GPU="$gpu" uv run modal run --detach remote.py --cmd "$cmd" 2>&1 | tee -a "$LOG_FILE"
+    REMOTE_GPU_TYPE="$gpu" uv run modal run --detach remote.py --cmd "$cmd" 2>&1 | tee -a "$LOG_FILE"
     echo "---" | tee -a "$LOG_FILE"
 done
 

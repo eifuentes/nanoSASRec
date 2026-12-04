@@ -10,7 +10,7 @@ pre-LayerNorm Transformer blocks:
 
 On top of v1-v3's model (Kang & McAuley 2018):
     - Weight init: truncated normal with std 1/sqrt(d), so early attention scores stay small (v4)
-    - Reversed position embeddings: position 0 is always the most recent item (Huang 2025, v4)
+    - Reversed position embeddings: position 0 is the most recent item (Huang 2025, v4)
     - Dropout on the attention weights, as most Transformer implementations do (v4)
     - A configurable feed-forward size and activation (v4)
     - ReZero residual gates for stable depth (Bachlechner et al. 2020, v6)
@@ -32,12 +32,13 @@ from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, ti
 
 
 def init_weights(module: nn.Module, embedding_dim: int):
-    """Initialize weights using truncated normal distribution.
+    """Truncated normal init with std 1/sqrt(d), for embeddings and linear layers.
 
-    PyTorch defaults (Kaiming uniform for Linear, N(0,1) for nn.Embedding)
-    produce dot products with variance ~embedding_dim, saturating softmax
-    and causing vanishing gradients in early training. Truncated normal
-    with std=1/sqrt(d) keeps initial scores near zero for stable training.
+    PyTorch draws embeddings from N(0, 1). The model scores an item by a dot product of the final
+    output (LayerNorm-ed, so about unit scale per feature) with the item's embedding, so with
+    N(0, 1) embeddings the scores start with a std of about sqrt(d). The softmax over the target
+    and its negatives then starts far from chance (CURRICULUM v4). std 1/sqrt(d) starts the scores
+    near unit scale. LayerNorm weights start at 1 and biases at 0; the padding row stays zero.
     """
     std = 1.0 / (embedding_dim**0.5)
     if isinstance(module, nn.Embedding):
@@ -313,7 +314,7 @@ class SASRec(nn.Module):
         self.apply(lambda m: init_weights(m, embedding_dim))
         # create boolean mask to protect causality in forward pass
         # aka each position not having scores associated with positions to the right of it
-        # NOTE: do not need to add other 2 dimensions to `ones`` creation due to broadcasting in masked_fill later
+        # NOTE: do not need to add other 2 dimensions to `ones` creation due to broadcasting in masked_fill later
         mask = torch.triu(torch.ones((max_seq_len - 1, max_seq_len - 1)), diagonal=1).bool()
         self.register_buffer("causal_mask", mask)
 
@@ -341,12 +342,11 @@ class SASRec(nn.Module):
 
         if self.abs_pos_emb:
             # convert item positions to dense vectors
-            # NOTE: Reversed positional indexing (Huang 2025, arxiv: 2504.09596):
-            # With forward indexing e.g. a 5-item user predicts from position 4 while a
-            # 200-item user predicts from position 199. the model must learn that
-            # different position embeddings all mean "predict next item."
-            # With reversed indexing, the prediction position is always embedding 0,
-            # so the model consistently learns "how far back is this item."
+            # NOTE: Reversed positional indexing (Huang 2025, arxiv: 2504.09596): index 0 is the
+            # most recent position, the one that predicts. Here every sequence is left-padded to the
+            # same length, so forward indexing already gives the prediction a fixed slot (the last),
+            # and the two schemes are the same table with its rows relabeled. Reversal matters when
+            # sequence lengths vary, e.g. with right padding or unpadded batches.
             positions = torch.arange(seq_len - 1, -1, -1, device=x.device)
             position_embeddings = self.position_embedding_table(positions)  # (seq_len, embedding_dim)
             # add them together

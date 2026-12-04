@@ -625,7 +625,7 @@ The recipe adds 1.0 point to HSTU (validation 0.3787 against 0.3658). It isn't s
 
 ### Takeaway
 
-v10 runs v9 at 4, 8 and 16 blocks, the way v5 does for SASRec. HSTU's ML-20M setup uses 4 blocks; the paper's HSTU-large uses 16. The 16-block runs below used an A100 (`NANOSASREC_GPU=A100-80GB`, [DETAILS](DETAILS.md#remote-training-on-modal)), because they ran before the loss skipped padded positions (v9). A 16-block step now peaks at about 18 GiB, so they fit on an A10.
+v10 runs v9 at 4, 8 and 16 blocks, the way v5 does for SASRec. HSTU's ML-20M setup uses 4 blocks; the paper's HSTU-large uses 16. The 16-block runs below used an A100 (`REMOTE_GPU_TYPE=A100-80GB`, [DETAILS](DETAILS.md#remote-training-on-modal)), because they ran before the loss skipped padded positions (v9). A 16-block step now peaks at about 18 GiB, so they fit on an A10.
 
 To see whether depth helps HSTU's layer in particular, v7 also runs with v9's loss at 8 and 16 blocks: `uv run python train_v7.py --device cuda --negatives position --temperature 0.05 --l2-norm`, adding `--blocks 16` for 16.
 

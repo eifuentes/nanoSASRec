@@ -12,9 +12,10 @@ relative bias idea and v7's loss:
       and relative bias (one value per distance, log128 time buckets, per layer, shared
       across heads)
 
-The differences from nanoSASRec's earlier HSTU that mattered are flags, so each can be switched
-back on its own (CURRICULUM v8 also lists the ones that didn't). Two choices stay nanoSASRec's: the time bias measures from the query's
-own item, not the item being predicted, and the model ends in a LayerNorm until v9.
+Each detail that mattered has a flag that switches it off, so it can be tested on its own
+(CURRICULUM v8, which also lists the ones that didn't). Two choices stay nanoSASRec's: the
+time bias measures from the query's own item, not the item being predicted, and the model ends
+in a LayerNorm until v9.
 
 Run: `uv run python train_v8.py --device cuda`
 
@@ -53,12 +54,22 @@ def main():
     parser.add_argument("--dim", type=int, default=256, help="Embedding dimension size")
     parser.add_argument("--blocks", type=int, default=8, help="Number of attention blocks")
     parser.add_argument("--heads", type=int, default=8, help="Number of attention heads")
-    # The HSTU layer's details. Defaults are HSTU's; each flag switches one back to
-    # nanoSASRec's earlier HSTU (CURRICULUM v8).
+    # The HSTU layer's details. Defaults are HSTU's; each flag switches off one detail (CURRICULUM v8).
     parser.add_argument(
-        "--rel-pos-bias", type=str, default="per-distance", choices=POSITION_BIASES, help="Relative position bias"
+        "--rel-pos-bias",
+        type=str,
+        default="per-distance",
+        choices=POSITION_BIASES,
+        help="Relative position bias (sasrec/model/bias.py). per-distance: one learned value per distance, as in HSTU",
     )
-    parser.add_argument("--rel-time-bias", type=str, default="log128", choices=TIME_BIASES, help="Relative time bias")
+    parser.add_argument(
+        "--rel-time-bias",
+        type=str,
+        default="log128",
+        choices=TIME_BIASES,
+        help="Relative time bias (sasrec/model/bias.py). log128: log-spaced buckets, each about 1.35x wider, no cap, "
+        "as in HSTU. none for datasets without timestamps",
+    )
     parser.add_argument(
         "--abs-pos-emb",
         action=argparse.BooleanOptionalAction,
@@ -69,8 +80,8 @@ def main():
         "--input-norm",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="LayerNorm the block input before the UVQK projection, as HSTU does (--no-input-norm reads the raw "
-        "stream, like v0.3)",
+        help="LayerNorm the block input before the UVQK projection, as HSTU does (--no-input-norm projects the raw "
+        "residual stream; it diverges at 8 blocks, CURRICULUM v8)",
     )
     parser.add_argument(
         "--init",
@@ -96,7 +107,7 @@ def main():
         type=str,
         default="silu",
         choices=["silu", "swish-layernorm"],
-        help="silu: HSTU's φ1. swish-layernorm: h * sigmoid(LayerNorm(h)), nanoSASRec v0.3's φ1",
+        help="silu: HSTU's φ1. swish-layernorm: h * sigmoid(LayerNorm(h)), which normalizes inside the projection",
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
     parser.add_argument("--epochs", type=int, default=100, help="Number of epochs for training")
@@ -110,13 +121,13 @@ def main():
     )
     parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
     parser.add_argument(
-        "--temperature", type=float, default=1.0, help="Divide the logits by this before the softmax (v9)"
+        "--temperature", type=float, default=1.0, help="Divide the logits by this before the softmax (v9 uses 0.05)"
     )
     parser.add_argument(
         "--l2-norm",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="L2-normalize outputs and item embeddings, so scores are cosine similarities (v9)",
+        help="L2-normalize outputs and item embeddings, so scores are cosine similarities (v9). The final LayerNorm stays",
     )
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=10, help="Evaluate every N epochs")
@@ -168,6 +179,10 @@ def main():
         user_valid_ts,
         _,
     ) = load_data(args.data_dir, args.dataset)
+    # the time bias reads timestamps, which data.py writes for both MovieLens datasets
+    assert user_train_ts or args.rel_time_bias == "none", (
+        "no timestamps in this split: re-run data.py, or pass --rel-time-bias none"
+    )
     print("Dataset Lengths:", len(user_train), len(user_valid), len(user_test))
     # load titles for future demos
     titles = load_item_titles(args.data_dir, args.dataset, item_id_map)
@@ -215,7 +230,7 @@ def main():
             # Zero out last loops gradient accumulations
             optimizer.zero_grad()
 
-            # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
+            # Sampled input user sequences, causal preserving target positives, and, with --negatives user, one set of negatives per user
             # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
             # each row in batch_size is a sampled user
             input_seq, pos_seq, neg_seq, input_timestamps = sample_batch(
@@ -225,15 +240,15 @@ def main():
                 max_len=args.max_len,
                 batch_size=args.batch_size,
                 num_negs=args.num_negatives if args.negatives == "user" else 0,
-                timestamps=user_train_ts,
+                timestamps=user_train_ts or None,  # {} when the split has no timestamps
             )
 
             # Convert numpy int64 arrays to torch LongTensors
             input_seq = torch.as_tensor(input_seq).to(device)  # (batch_size, seq_len)
             pos_seq = torch.as_tensor(pos_seq).to(device)  # (batch_size, seq_len)
             neg_seq = torch.as_tensor(neg_seq).to(device)  # (batch_size, num_negs)
-            assert input_timestamps is not None, "HSTU requires timestamps - re-run data.py to generate them"
-            input_timestamps = torch.as_tensor(input_timestamps).to(device)  # (batch_size, seq_len)
+            if input_timestamps is not None:
+                input_timestamps = torch.as_tensor(input_timestamps).to(device)  # (batch_size, seq_len)
 
             # Determine embeddings for input, positive and negative sequences
             output_embedding_seq = model.forward(

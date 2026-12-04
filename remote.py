@@ -9,9 +9,9 @@ Checkpoints go to a second Volume, so a preempted run resumes instead of startin
 Usage:
     uv run modal run --detach remote.py --cmd "python -u train_v1.py --dataset ml-1m --epochs 200 --eval-every 20"
 
-Runs use an A10 (24 GB), which fits every version up to 16 blocks with 256 negatives. Set NANOSASREC_GPU
+Runs use an A10 (24 GB), which fits every version up to 16 blocks with 256 negatives. Set REMOTE_GPU_TYPE
 to pick another GPU for bigger runs, e.g. 16 blocks with 512 negatives per position:
-    NANOSASREC_GPU=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16 --num-negatives 512"
+    REMOTE_GPU_TYPE=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16 --num-negatives 512"
 
 Logs are viewable in the Modal dashboard after detaching.
 """
@@ -41,17 +41,21 @@ checkpoint_volume = modal.Volume.from_name("nanoSASRec-checkpoints", create_if_m
 
 @app.function(
     image=image,
-    gpu=os.environ.get("NANOSASREC_GPU", "A10"),
+    gpu=os.environ.get("REMOTE_GPU_TYPE", "A10"),
     timeout=86400,  # 24 hours
     volumes={"/app/data": data_volume, "/app/checkpoints": checkpoint_volume},
 )
 def train(cmd: str):
+    """Preprocess the dataset named in cmd onto the data volume, then run cmd in /app."""
     import re
     import subprocess
 
-    # Extract dataset from the training command
-    dataset_match = re.search(r"--dataset\s+(\S+)", cmd)
-    dataset = dataset_match.group(1) if dataset_match else "ml-1m"
+    # The dataset to preprocess comes from the training command, so it must name one
+    # (v1-v4 default to ml-1m and v6+ to ml-20m, so there is no safe guess)
+    dataset_match = re.search(r"--dataset[=\s]+(\S+)", cmd)
+    if not dataset_match:
+        raise SystemExit("remote.py needs --dataset in --cmd, e.g. --dataset ml-20m")
+    dataset = dataset_match.group(1)
 
     subprocess.run(f"python -u data.py --dataset {dataset}", shell=True, cwd="/app", check=True)
     # Commit the downloaded and processed data right away, not only when training finishes.
@@ -64,6 +68,7 @@ def train(cmd: str):
 
 @app.local_entrypoint()
 def main(cmd: str):
+    """Add --device cuda to cmd and start train() on Modal; with --detach it keeps running after you disconnect."""
     cmd += " --device cuda"
     print(f"Running: {cmd}")
     train.spawn(cmd)

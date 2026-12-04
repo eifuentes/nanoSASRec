@@ -11,7 +11,10 @@ v8's model, trained the way HSTU trains it on ML-20M (sasrec/loss.py):
       which did better here (CURRICULUM v9).
     - Collision masking: a negative that happens to be the target is masked out of the
       softmax. With per-position negatives this actually happens.
-These pieces are tuned together, so CURRICULUM v9 also tries them one at a time.
+CURRICULUM v9 tests the number of negatives, per-user against per-position, and the temperature.
+
+--phi1 and --norm-affine, v8's two best details, stay as flags; CURRICULUM v9 shows they don't
+help under this recipe. v8's other layer flags keep HSTU's defaults.
 
 Run: `uv run python train_v9.py --device cuda`
 
@@ -19,6 +22,7 @@ References:
     - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU architecture and training setup
     - Zhai et al., KDD 2023 (arxiv: 2306.04039) - Sampled softmax with L2 norm and temperature
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - Sampled Softmax loss
+    - Tikhonovich et al., RecSys 2025 (arxiv: 2508.06450) - eSASRec, 256 negatives per position
 """
 
 import argparse
@@ -59,7 +63,7 @@ def main():
         type=str,
         default="silu",
         choices=["silu", "swish-layernorm"],
-        help="silu: HSTU's φ1. swish-layernorm: h * sigmoid(LayerNorm(h)), nanoSASRec v0.3's φ1",
+        help="silu: HSTU's φ1. swish-layernorm: h * sigmoid(LayerNorm(h)), which normalizes inside the projection",
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
     parser.add_argument("--epochs", type=int, default=100, help="Number of epochs for training")
@@ -73,13 +77,14 @@ def main():
     )
     parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
     parser.add_argument(
-        "--temperature", type=float, default=0.05, help="Divide the logits by this before the softmax (v9)"
+        "--temperature", type=float, default=0.05, help="Divide the logits by this before the softmax. HSTU uses 0.05"
     )
     parser.add_argument(
         "--l2-norm",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="L2-normalize outputs and item embeddings, so scores are cosine similarities (v9)",
+        help="L2-normalize outputs and item embeddings, so scores are cosine similarities. Also drops v8's final "
+        "LayerNorm, as HSTU does",
     )
     parser.add_argument(
         "--time-bias-from",
@@ -87,7 +92,8 @@ def main():
         default="own",
         choices=["own", "next"],
         help="Where time gaps are measured from. own: each position's own item, ts[i] - ts[j]. next: the item it "
-        "predicts, ts[i + 1] - ts[j], as in HSTU: at serving time, the time of the request (CURRICULUM v7)",
+        "predicts, ts[i + 1] - ts[j], as in HSTU; evaluation then reads the held-out item's timestamp, standing in "
+        "for the time of the request (CURRICULUM v7, issue #45)",
     )
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=10, help="Evaluate every N epochs")
@@ -139,6 +145,8 @@ def main():
         user_valid_ts,
         user_test_ts,
     ) = load_data(args.data_dir, args.dataset)
+    # HSTU's time bias reads timestamps, which data.py writes for both MovieLens datasets
+    assert user_train_ts, "no timestamps in this split: re-run data.py to write them"
     print("Dataset Lengths:", len(user_train), len(user_valid), len(user_test))
     # load titles for future demos
     titles = load_item_titles(args.data_dir, args.dataset, item_id_map)
@@ -182,7 +190,7 @@ def main():
             # Zero out last loops gradient accumulations
             optimizer.zero_grad()
 
-            # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
+            # Sampled input user sequences, causal preserving target positives, and, with --negatives user, one set of negatives per user
             # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
             # each row in batch_size is a sampled user
             batch = sample_batch(
@@ -192,7 +200,7 @@ def main():
                 max_len=args.max_len,
                 batch_size=args.batch_size,
                 num_negs=args.num_negatives if args.negatives == "user" else 0,
-                timestamps=user_train_ts,
+                timestamps=user_train_ts or None,  # {} when the split has no timestamps
                 # --time-bias-from next also needs each target's timestamp
                 target_timestamps=args.time_bias_from == "next",
             )
@@ -205,8 +213,8 @@ def main():
             input_seq = torch.as_tensor(input_seq).to(device)  # (batch_size, seq_len)
             pos_seq = torch.as_tensor(pos_seq).to(device)  # (batch_size, seq_len)
             neg_seq = torch.as_tensor(neg_seq).to(device)  # (batch_size, num_negs)
-            assert input_timestamps is not None, "HSTU requires timestamps - re-run data.py to generate them"
-            input_timestamps = torch.as_tensor(input_timestamps).to(device)  # (batch_size, seq_len)
+            if input_timestamps is not None:
+                input_timestamps = torch.as_tensor(input_timestamps).to(device)  # (batch_size, seq_len)
 
             # Determine embeddings for input, positive and negative sequences
             output_embedding_seq = model.forward(

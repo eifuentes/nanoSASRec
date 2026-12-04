@@ -1,5 +1,5 @@
 """
-train_v7.py — SASRec + Relative Position & Temporal Bias
+train_v7.py - SASRec + Relative Position & Temporal Bias
 
 HSTU's first idea, tried on the SASRec block. Adds a relative attention bias to v6: a learned
 number on each attention score, based on how far apart the query and key items are, in steps
@@ -10,6 +10,15 @@ position embeddings stay, as in HSTU:
     --no-abs-pos-emb drop v6's absolute positions and keep only the relative bias
 Turning one bias off shows which one does the work. The Scaling New Frontiers ablation
 (Table 3) finds the temporal bias matters more than the positional one.
+
+v7 also moves the loss to sasrec/loss.py, the numerically stable logsumexp form, and adds the
+loss flags v9 uses, so SASRec can be trained HSTU's way too:
+    --negatives      user (default) or position
+    --temperature    1.0 (default); v9 uses 0.05
+    --l2-norm        off by default; v9 turns it on
+    --time-bias-from own (default) or next, HSTU's ts[i + 1] - ts[j] (CURRICULUM v7)
+
+Run: `uv run python train_v7.py --device cuda`
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
@@ -96,13 +105,13 @@ def main():
     )
     parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
     parser.add_argument(
-        "--temperature", type=float, default=1.0, help="Divide the logits by this before the softmax (v9)"
+        "--temperature", type=float, default=1.0, help="Divide the logits by this before the softmax (v9 uses 0.05)"
     )
     parser.add_argument(
         "--l2-norm",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="L2-normalize outputs and item embeddings, so scores are cosine similarities (v9)",
+        help="L2-normalize outputs and item embeddings, so scores are cosine similarities (v9). The final LayerNorm stays",
     )
     parser.add_argument(
         "--time-bias-from",
@@ -110,7 +119,8 @@ def main():
         default="own",
         choices=["own", "next"],
         help="Where time gaps are measured from. own: each position's own item, ts[i] - ts[j]. next: the item it "
-        "predicts, ts[i + 1] - ts[j], as in HSTU: at serving time, the time of the request (CURRICULUM v7)",
+        "predicts, ts[i + 1] - ts[j], as in HSTU; evaluation then reads the held-out item's timestamp, standing in "
+        "for the time of the request (CURRICULUM v7, issue #45)",
     )
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=10, help="Evaluate every N epochs")
@@ -162,6 +172,10 @@ def main():
         user_valid_ts,
         user_test_ts,
     ) = load_data(args.data_dir, args.dataset)
+    # the time bias reads timestamps, which data.py writes for both MovieLens datasets
+    assert user_train_ts or args.rel_time_bias == "none", (
+        "no timestamps in this split: re-run data.py, or pass --rel-time-bias none"
+    )
     print("Dataset Lengths:", len(user_train), len(user_valid), len(user_test))
     # load titles for future demos
     titles = load_item_titles(args.data_dir, args.dataset, item_id_map)
@@ -207,7 +221,7 @@ def main():
             # Zero out last loops gradient accumulations
             optimizer.zero_grad()
 
-            # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
+            # Sampled input user sequences, causal preserving target positives, and, with --negatives user, one set of negatives per user
             # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
             # each row in batch_size is a sampled user
             batch = sample_batch(
@@ -217,7 +231,7 @@ def main():
                 max_len=args.max_len,
                 batch_size=args.batch_size,
                 num_negs=args.num_negatives if args.negatives == "user" else 0,
-                timestamps=user_train_ts,
+                timestamps=user_train_ts or None,  # {} when the split has no timestamps
                 # --time-bias-from next also needs each target's timestamp
                 target_timestamps=args.time_bias_from == "next",
             )

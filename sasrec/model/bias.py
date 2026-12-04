@@ -25,15 +25,16 @@ References:
     - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU relative attention bias (position + time)
 """
 
-from typing import Literal, Optional
+from typing import Literal, Optional, get_args
 
 import torch
 import torch.nn as nn
 
+# the bias layouts, as type hints; the tuples (for argparse choices) come from the same lists
 PositionBias = Literal["none", "per-distance"]
 TimeBias = Literal["none", "log128"]
-POSITION_BIASES = ("none", "per-distance")
-TIME_BIASES = ("none", "log128")
+POSITION_BIASES = get_args(PositionBias)
+TIME_BIASES = get_args(TimeBias)
 
 # log128: bucket = floor(ln(gap) / 0.301), so each bucket is e**0.301 ≈ 1.35x wider than the one
 # before. 0.301 and 128 are HSTU's values. On ML-20M about 66 buckets get used.

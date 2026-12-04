@@ -4,18 +4,18 @@
 clean-data:
 	rm -rf data/
 
-# remove training artifacts (keep downloaded datasets)
+# remove checkpoints (keep downloaded datasets, and the run logs in logs/)
 clean-runs:
-	rm -rf checkpoints/ runs/ *.log
+	rm -rf checkpoints/
 
 # remove python cache only (safe, never destructive)
 clean-cache:
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 	find . -type f -name "*.pyc" -delete
 
-# remove data, runs, and caches
-clean-all:
-	rm -rf data/ checkpoints/ runs/ *.log __pycache__/ **/__pycache__/
+# remove data, checkpoints and caches (run logs in logs/ are kept)
+clean-all: clean-cache
+	rm -rf data/ checkpoints/
 
 # full reset and venv sync
 fresh: clean-all

@@ -44,6 +44,13 @@ HSTU_NORM_EPS = 1e-6
 
 
 class HSTULayer(nn.Module):
+    """One HSTU layer: pointwise SiLU attention whose output is gated by U(X).
+
+    Takes the place of a whole Transformer block, attention and feed-forward network together.
+    The arguments past relative_bias switch single details back to nanoSASRec's earlier HSTU,
+    for the ablations in CURRICULUM v8; their defaults are HSTU's.
+    """
+
     def __init__(
         self,
         embedding_dim: int,
@@ -158,6 +165,22 @@ class HSTULayer(nn.Module):
 
 
 class HSTU(nn.Module):
+    """HSTU: scaled item embeddings plus forward absolute positions, through num_blocks HSTU layers.
+
+    Args:
+        num_items: catalog size; item IDs run 1..num_items and 0 is padding
+        max_seq_len: the training max_len; the model reads max_seq_len - 1 positions
+        dropout_rate: dropout on the embeddings and on each layer's gated output
+        embedding_dim: size of every item and position vector
+        num_blocks, num_heads: depth and number of attention heads
+        rel_pos_bias, rel_time_bias: the relative bias (bias.py), learned per layer and shared by
+            its heads; "none" turns either off
+        abs_pos_emb: add learned absolute position embeddings to the input
+        input_norm, init, residual_gate, norm_affine, phi1: single details that can be switched
+            back to nanoSASRec's earlier HSTU (train_v8.py flags, CURRICULUM v8)
+        final_norm: end in a LayerNorm (v8). v9 turns it off and L2-normalizes in the loss instead.
+    """
+
     def __init__(
         self,
         num_items: int,
@@ -259,8 +282,18 @@ class HSTU(nn.Module):
         timestamps: Optional[torch.Tensor] = None,
         query_timestamps: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        # query_timestamps: (batch_size, seq_len) the time each position's time bias measures from,
-        # or None for its own item's timestamp (sasrec/model/bias.py time_gaps)
+        """Run the model on a batch of item sequences.
+
+        Args:
+            x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0
+            timestamps: (batch_size, seq_len) their timestamps in seconds, for the time bias
+            query_timestamps: (batch_size, seq_len) the time each position's time gaps are measured
+                from, or None for its own item's timestamp (bias.py, time_gaps)
+
+        Returns:
+            (batch_size, seq_len, embedding_dim): at each position, the model's guess at the next
+            item's embedding
+        """
         batch_size, seq_len = x.size()
         # True for real items, False for padding (sequences are padded on the left)
         valid = x != 0  # (batch_size, seq_len)

@@ -1,4 +1,15 @@
-"""evaluate.py - evaluation and demo utilities for nanoSASRec v6+ (train_v4.py has its own copy)"""
+"""
+evaluate.py - evaluation and demo utilities for nanoSASRec v6+ (train_v4.py has its own copy)
+
+The model reads a user's history and outputs one embedding at the last position. Every item in
+the catalog is scored by a dot product with that embedding, items the user has already seen are
+removed, and we check where the held-out item lands:
+
+    HR@K    1 if the held-out item is in the top K, else 0
+    NDCG@K  1 / log2(rank + 2) if it is in the top K (rank 0 is the top), else 0
+
+Both are averaged over all users. CURRICULUM.md ("Reading the Metrics") explains them in full.
+"""
 
 import math
 from typing import Dict, List, Optional, Tuple, Union
@@ -15,11 +26,9 @@ def _score_full_catalog(
     seen: set,
     device: torch.device,
 ) -> torch.Tensor:
-    """Score a single user's prediction against all items in the catalog.
+    """Score one user's prediction against every item in the catalog (used by demo()).
 
-    Pure scoring logic: matmul + seen masking. Any embedding normalization
-    (e.g., L2 norm for cosine similarity) should be applied by the caller
-    before passing tensors here.
+    Only the dot products and the seen-item mask: any L2 normalization is the caller's job.
 
     Args:
         pred: (embedding_dim,) the user's predicted embedding
@@ -66,11 +75,26 @@ def evaluate(
     (Krichene & Rendle, KDD 2020). Validation and test numbers are therefore on the
     same scale.
 
-    time_bias_from="next" measures each position's time bias from the timestamp of the item it
-    predicts (HSTU's convention, train_v7.py/train_v9.py --time-bias-from): the next item in the
-    input, and the ground truth's own timestamp at the last position. It needs user_test_ts for
-    mode="test".
+    Args:
+        model: a SASRec or HSTU model, in eval mode
+        user_train, user_valid, user_test: the split from load_data()
+        num_users, num_items: as returned by load_data()
+        max_len: the training max_len; the model reads the last max_len - 1 items
+        device: where to run the model
+        mode: "valid" or "test"
+        topk: K in HR@K and NDCG@K
+        eval_batch_size: users scored per forward pass
+        user_train_ts, user_valid_ts, user_test_ts: timestamps, for models with a time bias
+        l2_norm: score by cosine similarity, for models trained with L2 normalization (v9)
+        time_bias_from: "own" measures time gaps from each position's own item. "next" measures
+            them from the item it predicts (HSTU's convention, --time-bias-from in v7 and v9):
+            the next input item, and the ground truth's timestamp at the last position.
+
+    Returns:
+        (HR@K, NDCG@K), each averaged over all users
     """
+    if time_bias_from not in ("own", "next"):
+        raise ValueError(f"time_bias_from must be 'own' or 'next', got {time_bias_from!r}")
     hrs, ndcgs = [], []
     eval_max_len = max_len - 1
 
@@ -78,8 +102,6 @@ def evaluate(
     all_seqs = []
     all_ts = []
     all_query_ts = []  # only for time_bias_from="next"
-    if time_bias_from not in ("own", "next"):
-        raise ValueError(f"time_bias_from must be 'own' or 'next', got {time_bias_from!r}")
     all_gts = []
     all_seens = []
     has_timestamps = user_train_ts is not None and len(user_train_ts) > 0
@@ -206,6 +228,12 @@ def demo(
     user_test_ts: Optional[Dict[int, List[int]]] = None,
     time_bias_from: str = "own",
 ):
+    """Print one user's recent history, held-out test item and the model's top 10.
+
+    The model reads train + validation, as in evaluate(mode="test"), and seen items are left out.
+    The arguments mean the same as in evaluate().
+    """
+
     def name(item_id):
         return titles.get(item_id, f"item_{item_id}")
 

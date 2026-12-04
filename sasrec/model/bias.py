@@ -77,8 +77,13 @@ def time_gaps(timestamps: torch.Tensor, query_timestamps: Optional[torch.Tensor]
 class RelativeAttentionBias(nn.Module):
     """Learned relative position and/or time bias, added to the attention scores.
 
-    per_head=True learns a separate value for every attention head, as nanoSASRec's v7 does.
-    per_head=False learns one value shared by all heads, as HSTU does.
+    Args:
+        max_seq_len: the training max_len; the model reads max_seq_len - 1 positions
+        num_heads: attention heads in the model
+        position_bias: "per-distance" or "none"
+        time_bias: "log128" or "none"
+        per_head: True learns a separate value for every head, as v7 (SASRec) does. False learns
+            one value shared by all heads, as HSTU (v8+) does.
     """
 
     def __init__(

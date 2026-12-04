@@ -1,16 +1,25 @@
 """
 sasrec.py - SASRec model architecture for nanoSASRec v6+
 
-Shared model components used by train_v6.py and later versions. train_v4.py has its own
-copy of the v4 parts, so it stays a single file like v1-v3.
-Architecture is identical to v1-v3 with these refinements:
-    - Weight init: truncated normal with std=1/sqrt(d) (Zhai et al. (2024))
-    - Reversed positional embeddings (Huang 2025, arxiv: 2504.09596)
-    - Causal mask as registered buffer (created once, not per forward pass)
-    - Configurable feed-forward network hidden dim and activation function
-    - Attention weight dropout (standard in Transformer implementations, e.g. tensor2tensor)
-    - Residual gates, ReZero (Bachlechner et al. 2020) so far, for stable depth scaling (v6)
-    - Relative position and time bias (Raffel et al. 2020, Zhai et al. 2024), see bias.py (v7)
+The SASRec model used by train_v6.py and train_v7.py (train_v4.py keeps its own copy, so it
+stays a single file like v1-v3). Each item attends to the items before it through a stack of
+pre-LayerNorm Transformer blocks:
+
+    x = x + Dropout(SelfAttention(LayerNorm(x)))     softmax attention over earlier items
+    x = x + Dropout(FFN(LayerNorm(x)))               a two-layer network applied per position
+
+On top of v1-v3's model (Kang & McAuley 2018):
+    - Weight init: truncated normal with std 1/sqrt(d), so early attention scores stay small (v4)
+    - Reversed position embeddings: position 0 is always the most recent item (Huang 2025, v4)
+    - Dropout on the attention weights, as most Transformer implementations do (v4)
+    - A configurable feed-forward size and activation (v4)
+    - ReZero residual gates for stable depth (Bachlechner et al. 2020, v6)
+    - Relative position and time bias on the attention scores (Zhai et al. 2024, bias.py, v7)
+
+References:
+    - Kang & McAuley, ICDM 2018 (arxiv: 1808.09781) - SASRec
+    - Huang, 2025 (arxiv: 2504.09596) - reversed position embeddings
+    - Bachlechner et al., 2020 (arxiv: 2003.04887) - ReZero
 """
 
 import math
@@ -45,6 +54,13 @@ def init_weights(module: nn.Module, embedding_dim: int):
 
 
 class SelfAttention(nn.Module):
+    """Multi-head scaled dot-product self-attention, with an optional relative bias on the scores.
+
+    Every position asks a question (query), advertises what it holds (key) and carries content
+    (value). softmax(Q Kᵀ / sqrt(head_dim) + bias) decides how much of each earlier position's
+    value each position takes in. Each head does this in its own head_dim-sized slice.
+    """
+
     def __init__(self, embedding_dim: int, dropout_rate: float, num_heads: int = 1):
 
         super().__init__()
@@ -65,8 +81,9 @@ class SelfAttention(nn.Module):
 
         Args:
             x (torch.Tensor): input tensor of size(batch_size, seq_len, embedding_dim)
-            mask (torch.Tensor): mask to preserve causal nature of attention scores
-            bias (torch.Tensor, optional): relative bias of size(1, num_heads, seq_len, seq_len)
+            mask (torch.Tensor): (seq_len, seq_len) boolean, True where a query may not see a key
+                (a later position)
+            bias (torch.Tensor, optional): relative bias, (1 or batch_size, num_heads, seq_len, seq_len)
 
         Returns:
             torch.Tensor: attended input tensor of size(batch_size, seq_len, embedding_dim)
@@ -80,13 +97,13 @@ class SelfAttention(nn.Module):
         # project query, key, value and calculate attention scores
         # each linear layer contains all weights for all heads for efficiency and later breaks them out via reshaping
 
-        # query linear layer transforms each position into "this is what I am looking for?"
+        # query linear layer transforms each position into "this is what I am looking for"
         query = self.query_proj(x)  # (batch_size, seq_len, embedding_dim)
         query = query.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
         )  # (batch_size, num_heads, seq_len, head_dim)
 
-        # key linear layer transforms each position into "this is what I advertise about myself so queries can find me?"
+        # key linear layer transforms each position into "this is what I advertise about myself so queries can find me"
         key = self.key_proj(x)  # (batch_size, seq_len, embedding_dim)
         key = key.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -94,7 +111,7 @@ class SelfAttention(nn.Module):
         # transpose key for future matrix multiply so dimensions line up with query tensor
         key = key.transpose(-2, -1)  # (batch_size, num_heads, head_dim, seq_len)
 
-        # value linear layer transforms each position into "this is the information I pass along when attended to?"
+        # value linear layer transforms each position into "this is the information I pass along when attended to"
         value = self.value_proj(x)  # (batch_size, seq_len, embedding_dim)
         value = value.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -142,6 +159,12 @@ class SelfAttention(nn.Module):
 
 
 class AttentionBlock(nn.Module):
+    """One pre-LayerNorm Transformer block: self-attention, then a feed-forward network.
+
+    Each sublayer reads LayerNorm(x) and adds its output back onto x, the residual stream, so
+    the stream itself is never normalized and gradients reach early blocks directly.
+    """
+
     def __init__(
         self,
         dropout_rate: float,
@@ -190,12 +213,10 @@ class AttentionBlock(nn.Module):
         self.dropout_ffn = nn.Dropout(p=dropout_rate)
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor, bias: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """x: (batch_size, seq_len, embedding_dim) -> the same shape. mask and bias as in SelfAttention."""
         # forward attention (with relative position and/or temporal bias if provided)
         y = self.norm_attn(x)
-        if bias is not None:
-            y = self.attn(y, mask=mask, bias=bias)
-        else:
-            y = self.attn(y, mask=mask)
+        y = self.attn(y, mask=mask, bias=bias)
         # apply attention dropout
         y = self.dropout_attn(y)
         # residual connection: add original input back so gradients
@@ -217,6 +238,20 @@ class AttentionBlock(nn.Module):
 
 
 class SASRec(nn.Module):
+    """SASRec: item embeddings plus position information, through num_blocks attention blocks.
+
+    Args:
+        num_items: catalog size; item IDs run 1..num_items and 0 is padding
+        max_seq_len: the training max_len; the model reads max_seq_len - 1 positions
+        dropout_rate: dropout on the embeddings, attention weights and sublayer outputs
+        embedding_dim: size of every item and position vector
+        num_blocks, num_heads: depth and number of attention heads
+        ffn_dim, ffn_activation: feed-forward hidden size (default embedding_dim) and activation
+        residual_gate: "none" for a plain residual, "rezero" for v6's learned scalar
+        abs_pos_emb: add learned absolute position embeddings to the input
+        rel_pos_bias, rel_time_bias: v7's relative bias (bias.py), "none" to turn either off
+    """
+
     def __init__(
         self,
         num_items: int,
@@ -244,7 +279,7 @@ class SASRec(nn.Module):
         self.item_embedding_table = nn.Embedding(
             num_embeddings=num_items + 1, embedding_dim=embedding_dim, padding_idx=0
         )
-        # absolute position embeddings (v4-v6), one learned vector per slot, added to the item embeddings
+        # absolute position embeddings (v4+), one learned vector per slot, added to the item embeddings
         if abs_pos_emb:
             # max_seq_len - 1 because the shifted input/target split reduces sequence length by 1
             self.position_embedding_table = nn.Embedding(num_embeddings=max_seq_len - 1, embedding_dim=embedding_dim)
@@ -288,8 +323,18 @@ class SASRec(nn.Module):
         timestamps: Optional[torch.Tensor] = None,
         query_timestamps: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        # query_timestamps: (batch_size, seq_len) the time each position's time bias measures from,
-        # or None for its own item's timestamp (sasrec/model/bias.py time_gaps)
+        """Run the model on a batch of item sequences.
+
+        Args:
+            x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0
+            timestamps: (batch_size, seq_len) their timestamps in seconds, for the time bias
+            query_timestamps: (batch_size, seq_len) the time each position's time gaps are measured
+                from, or None for its own item's timestamp (bias.py, time_gaps)
+
+        Returns:
+            (batch_size, seq_len, embedding_dim): at each position, the model's guess at the next
+            item's embedding
+        """
         batch_size, seq_len = x.size()
         # convert item IDs to dense vectors
         x = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)

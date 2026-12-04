@@ -1,6 +1,7 @@
-"""Smoke tests: v1-v3 train and evaluate end to end on a tiny dataset.
+"""Smoke tests: v1-v3 train and evaluate end to end on a tiny dataset, and so do v7 and v9 with
+--time-bias-from next.
 
-v4+ get the same check, and more, from test_checkpoint.py.
+v4+ get the same end-to-end check, and more, from test_checkpoint.py.
 """
 
 import math

@@ -1,3 +1,18 @@
+"""
+sasrec - the code that train_v6.py and later versions share
+
+v1-v4 are single files, so each lesson can be read top to bottom. From v6 on, the parts that
+stay the same from version to version live here, and each train_vN.py shows only what it adds:
+
+    model/       SASRec (v6, v7) and HSTU (v8+), plus the relative attention bias (v7+)
+    dataset.py   loading the train/valid/test split and sampling training batches
+    loss.py      sampled softmax loss, with per-user or per-position negatives
+    evaluate.py  full-catalog HR@K and NDCG@K, and a top-10 demo for one user
+    checkpoint.py  saving and resuming runs
+
+This file holds the run setup every script calls first: seeding and TF32.
+"""
+
 import os
 import random
 
@@ -45,7 +60,7 @@ def set_tf32(enabled: bool):
 
 
 def get_git_sha() -> str:
-    """Get current git SHA for experiment tracking."""
+    """The current commit's short SHA, printed at the start of a run so results can be traced to code."""
     try:
         import subprocess
 

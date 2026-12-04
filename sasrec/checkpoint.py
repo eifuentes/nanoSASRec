@@ -58,6 +58,7 @@ def run_dir(checkpoint_dir: str, parser: ArgumentParser, args: Namespace) -> str
 
 
 def _rng_state() -> dict:
+    """Snapshot every random number generator training draws from."""
     return {
         "python": random.getstate(),
         "numpy": np.random.get_state(),
@@ -68,6 +69,7 @@ def _rng_state() -> dict:
 
 
 def _set_rng_state(state: dict):
+    """Restore a snapshot from _rng_state(), so the next draws match an uninterrupted run."""
     random.setstate(state["python"])
     np.random.set_state(state["numpy"])
     torch.set_rng_state(state["torch"])

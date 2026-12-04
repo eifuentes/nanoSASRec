@@ -67,7 +67,7 @@ def evaluate(
     same scale.
 
     time_bias_from="next" measures each position's time bias from the timestamp of the item it
-    predicts (Meta's convention, train_v7.py/train_v9.py --time-bias-from): the next item in the
+    predicts (HSTU's convention, train_v7.py/train_v9.py --time-bias-from): the next item in the
     input, and the ground truth's own timestamp at the last position. It needs user_test_ts for
     mode="test".
     """

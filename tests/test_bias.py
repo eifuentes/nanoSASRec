@@ -22,13 +22,13 @@ def test_log128_time_keeps_long_gaps_apart():
     assert bucket_log_time(torch.tensor([0, 1, -5])).tolist() == [0, 0, 0]  # 0 s, 1 s and future keys share 0
 
 
-def test_log128_matches_metas_bucketization():
-    # generative-recommenders, research/modeling/sequential/hstu.py: the lambda HSTU passes to its bias module
-    def meta(x):
+def test_log128_matches_hstu_bucketization():
+    # HSTU's time bucketing (Zhai et al. 2024), written out
+    def reference(x):
         return torch.clamp((torch.log(torch.abs(x).clamp(min=1)) / 0.301).long(), min=0, max=128)
 
     gaps = torch.randint(0, 10**10, (5_000,))
-    assert torch.equal(bucket_log_time(gaps), meta(gaps))
+    assert torch.equal(bucket_log_time(gaps), reference(gaps))
 
 
 def test_per_distance_learns_one_value_per_distance_with_a_spillover_row():
@@ -39,8 +39,8 @@ def test_per_distance_learns_one_value_per_distance_with_a_spillover_row():
     assert torch.equal(bias.position_buckets, distances.clamp(min=0))
 
 
-def _meta_relative_bias(pos_w, ts_w, all_timestamps):
-    """Meta's RelativeBucketedTimeAndPositionBasedBias.forward, copied from research/modeling/sequential/hstu.py."""
+def _reference_relative_bias(pos_w, ts_w, all_timestamps):
+    """HSTU's relative position and time bias (Zhai et al. 2024), written out as a reference."""
     B = all_timestamps.size(0)
     N = all_timestamps.size(1)
     t = F.pad(pos_w[: 2 * N - 1], [0, N]).repeat(N)
@@ -60,8 +60,8 @@ def _meta_relative_bias(pos_w, ts_w, all_timestamps):
     return rel_pos_bias + rel_ts_bias
 
 
-def test_per_distance_and_log128_reproduce_metas_bias():
-    # Meta's position bias is a vector of 2N - 1 values indexed by j - i; on the causal side
+def test_per_distance_and_log128_reproduce_hstus_bias():
+    # HSTU's position bias is a vector of 2N - 1 values indexed by j - i; on the causal side
     # (i >= j) that's one value per distance d = i - j, stored at w[N - 1 - d].
     torch.manual_seed(0)
     N = 8
@@ -74,13 +74,13 @@ def test_per_distance_and_log128_reproduce_metas_bias():
     with torch.no_grad():
         ours.position_table.weight[:, 0] = pos_w[N - 1 - torch.arange(N)]
         ours.time_table.weight[:, 0] = ts_w
-    # Meta measures each gap from the item being predicted, ts[i + 1] - ts[j]. Feed ours the same gaps
+    # HSTU measures each gap from the item being predicted, ts[i + 1] - ts[j]. Feed ours the same gaps
     # here; the models themselves use ts[i] - ts[j] on purpose (bias.py).
     ext = torch.cat([timestamps, timestamps[:, -1:]], dim=1)
     next_item_gaps = ext[:, 1:].unsqueeze(2) - ext[:, :-1].unsqueeze(1)
     with torch.no_grad():
         got = ours(N, bucket_time(next_item_gaps, "log128"))[:, 0]  # one value shared by all heads
-    expected = _meta_relative_bias(pos_w, ts_w, timestamps)
+    expected = _reference_relative_bias(pos_w, ts_w, timestamps)
     causal = torch.tril(torch.ones(N, N, dtype=torch.bool))
     assert torch.allclose(got[:, causal], expected[:, causal])
 

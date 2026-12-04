@@ -37,7 +37,7 @@ def set_tf32(enabled: bool):
 
     TF32 keeps float32's range but rounds the inputs of each multiply to 10 mantissa bits. On the
     A10 its peak throughput is about twice float32's, and results change only in their last digits.
-    Meta's HSTU configs turn it on (`enable_tf32 = True`); nanoSASRec's v6+ scripts do too, so
+    HSTU's ML-20M setup (Zhai et al. 2024) turns it on; nanoSASRec's v6+ scripts do too, so
     they compare like for like (DETAILS.md). No effect on CPU or Apple GPUs.
     """
     torch.backends.cuda.matmul.allow_tf32 = enabled

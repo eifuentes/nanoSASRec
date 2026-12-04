@@ -89,7 +89,7 @@ class RecordingModel(FixedScoreModel):
 
 def test_evaluate_measures_time_from_the_ranked_item_with_time_bias_from_next():
     # --time-bias-from next: each position's query time is the next item's timestamp, and the
-    # last position's is the timestamp of the item being ranked (Meta's ts[i + 1] - ts[j])
+    # last position's is the timestamp of the item being ranked (HSTU's ts[i + 1] - ts[j])
     model = RecordingModel([1.0] * 6)
     split = dict(user_train={1: [1, 2]}, user_valid={1: [3]}, user_test={1: [4]}, num_users=1)
     times = dict(user_train_ts={1: [10, 20]}, user_valid_ts={1: [30]}, user_test_ts={1: [40]})

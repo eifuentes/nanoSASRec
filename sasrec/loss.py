@@ -7,7 +7,7 @@ Each position's true next item competes with a set of sampled negatives in one s
     per user      (batch_size, num_negs): one set per user, reused at every position. The sampler
                   skips the user's history, so a negative never equals a target (v2-v8).
     per position  (batch_size, seq_len, num_negs): a fresh set at every position, drawn from the
-                  whole catalog, as Meta's and eSASRec's code do. A negative can equal the target,
+                  whole catalog, as HSTU and eSASRec do. A negative can equal the target,
                   which collision masking handles (v9).
 
 HSTU's training recipe (v9) adds L2 normalization and a temperature on top.
@@ -21,7 +21,7 @@ References:
 import torch
 import torch.nn.functional as F
 
-# Meta's value for "this negative is the target": low enough to vanish from the softmax,
+# HSTU's value for "this negative is the target": low enough to vanish from the softmax,
 # finite so it can't produce NaNs
 COLLISION_LOGIT = -5e4
 L2_NORM_EPS = 1e-6
@@ -60,8 +60,8 @@ def sampled_softmax_loss(
         # per position: keep only the positions with a real target before looking anything up.
         # Each position's negatives cost num_negs x embedding_dim floats, and on ML-20M only about
         # half the positions are real, so this roughly halves the loss's memory. The math is the
-        # same, since padded positions are left out of the average anyway. Meta's code gets the
-        # same saving from jagged tensors.
+        # same, since padded positions are left out of the average anyway. HSTU gets the same
+        # saving from jagged tensors.
         real = pos_seq != 0  # (batch_size, seq_len)
         output_embeddings = output_embeddings[real]  # (num_real, embedding_dim)
         pos_seq, neg_seq = pos_seq[real], neg_seq[real]  # (num_real,), (num_real, num_negs)

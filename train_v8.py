@@ -1,5 +1,5 @@
 """
-train_v8.py - HSTU, as Meta's research code writes it
+train_v8.py - HSTU (Zhai et al. 2024)
 
 Swaps SASRec's Transformer block for the HSTU layer (sasrec/model/hstu.py), keeping v7's
 relative bias idea and v7's loss:
@@ -8,7 +8,7 @@ relative bias idea and v7's loss:
     - the U(X) gate replaces the feed-forward network, and serves as the block's gate, so
       there is no ReZero
     - φ1 = SiLU on one combined UVQK projection of the LayerNorm-ed block input
-    - Meta's input (item embedding x sqrt(d) + absolute positions), init, dropout placement,
+    - HSTU's input (item embedding x sqrt(d) + absolute positions), init, dropout placement,
       and relative bias (one value per distance, log128 time buckets, per layer, shared
       across heads)
 
@@ -53,7 +53,7 @@ def main():
     parser.add_argument("--dim", type=int, default=256, help="Embedding dimension size")
     parser.add_argument("--blocks", type=int, default=8, help="Number of attention blocks")
     parser.add_argument("--heads", type=int, default=8, help="Number of attention heads")
-    # The HSTU layer's details. Defaults are Meta's research code; each flag switches one back to
+    # The HSTU layer's details. Defaults are HSTU's; each flag switches one back to
     # nanoSASRec's earlier HSTU (CURRICULUM v8).
     parser.add_argument(
         "--rel-pos-bias", type=str, default="per-distance", choices=POSITION_BIASES, help="Relative position bias"
@@ -63,13 +63,13 @@ def main():
         "--abs-pos-emb",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Add absolute position embeddings to the input, as Meta does",
+        help="Add absolute position embeddings to the input, as HSTU does",
     )
     parser.add_argument(
         "--input-norm",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="LayerNorm the block input before the UVQK projection, as Meta does (--no-input-norm reads the raw "
+        help="LayerNorm the block input before the UVQK projection, as HSTU does (--no-input-norm reads the raw "
         "stream, like v0.3)",
     )
     parser.add_argument(
@@ -77,26 +77,26 @@ def main():
         type=str,
         default="hstu",
         choices=["hstu", "sasrec"],
-        help="hstu: Meta's init (std 0.02, item embeddings x sqrt(d)). sasrec: std 1/sqrt(d), no scaling (v4)",
+        help="hstu: HSTU's init (std 0.02, item embeddings x sqrt(d)). sasrec: std 1/sqrt(d), no scaling (v4)",
     )
     parser.add_argument(
         "--residual-gate",
         type=str,
         default="none",
         choices=["none", "rezero"],
-        help="none: plain residual, the U gate does the gating (Meta). rezero: v6's learned scalar, starting at 0",
+        help="none: plain residual, the U gate does the gating (HSTU). rezero: v6's learned scalar, starting at 0",
     )
     parser.add_argument(
         "--norm-affine",
         action="store_true",
-        help="Give the layer's LayerNorms a learned scale and shift (Meta's have none)",
+        help="Give the layer's LayerNorms a learned scale and shift (HSTU's have none)",
     )
     parser.add_argument(
         "--phi1",
         type=str,
         default="silu",
         choices=["silu", "swish-layernorm"],
-        help="silu: Meta's φ1. swish-layernorm: h * sigmoid(LayerNorm(h)), nanoSASRec v0.3's φ1",
+        help="silu: HSTU's φ1. swish-layernorm: h * sigmoid(LayerNorm(h)), nanoSASRec v0.3's φ1",
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
     parser.add_argument("--epochs", type=int, default=100, help="Number of epochs for training")
@@ -126,7 +126,7 @@ def main():
         "--tf32",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Use TF32 matrix multiplies on CUDA, as Meta's HSTU configs do (DETAILS.md)",
+        help="Use TF32 matrix multiplies on CUDA, as HSTU's ML-20M setup does (DETAILS.md)",
     )
     parser.add_argument(
         "--deterministic",

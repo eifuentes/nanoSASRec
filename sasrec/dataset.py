@@ -185,7 +185,7 @@ def sample_batch(
 def sample_negatives_per_position(pos_seq: torch.Tensor, num_items: int, num_negs: int) -> torch.Tensor:
     """A fresh set of negatives for every position, drawn uniformly from the whole catalog (v9).
 
-    This is how Meta's HSTU code and eSASRec's draw negatives. Unlike sample_batch, it doesn't
+    This is how HSTU and eSASRec draw negatives. Unlike sample_batch, it doesn't
     skip the user's history, so a negative can equal the target; the loss masks those collisions.
     Draws on pos_seq's device with torch's RNG, which set_seed(...) and checkpoints control.
 

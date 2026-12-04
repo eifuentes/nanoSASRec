@@ -3,7 +3,7 @@ train_v7.py — SASRec + Relative Position & Temporal Bias
 
 HSTU's first idea, tried on the SASRec block. Adds a relative attention bias to v6: a learned
 number on each attention score, based on how far apart the query and key items are, in steps
-and in seconds. The layouts are Meta's HSTU code's (sasrec/model/bias.py), and v6's absolute
+and in seconds. The layouts are HSTU's (sasrec/model/bias.py), and v6's absolute
 position embeddings stay, as in HSTU:
     --rel-pos-bias   per-distance (default) or none
     --rel-time-bias  log128 (default) or none, for datasets without timestamps
@@ -68,8 +68,7 @@ def main():
         type=str,
         default="per-distance",
         choices=POSITION_BIASES,
-        help="Relative position bias (sasrec/model/bias.py). per-distance: one learned value per distance, as in "
-        "Meta's HSTU code",
+        help="Relative position bias (sasrec/model/bias.py). per-distance: one learned value per distance, as in HSTU",
     )
     parser.add_argument(
         "--rel-time-bias",
@@ -77,7 +76,7 @@ def main():
         default="log128",
         choices=TIME_BIASES,
         help="Relative time bias (sasrec/model/bias.py). log128: log-spaced buckets, each about 1.35x wider, no cap, "
-        "as in Meta's HSTU code. none for datasets without timestamps",
+        "as in HSTU. none for datasets without timestamps",
     )
     parser.add_argument(
         "--abs-pos-emb",
@@ -111,7 +110,7 @@ def main():
         default="own",
         choices=["own", "next"],
         help="Where time gaps are measured from. own: each position's own item, ts[i] - ts[j]. next: the item it "
-        "predicts, ts[i + 1] - ts[j], as in Meta's code: at serving time, the time of the request (CURRICULUM v7)",
+        "predicts, ts[i + 1] - ts[j], as in HSTU: at serving time, the time of the request (CURRICULUM v7)",
     )
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=10, help="Evaluate every N epochs")
@@ -121,7 +120,7 @@ def main():
         "--tf32",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Use TF32 matrix multiplies on CUDA, as Meta's HSTU configs do (DETAILS.md)",
+        help="Use TF32 matrix multiplies on CUDA, as HSTU's ML-20M setup does (DETAILS.md)",
     )
     parser.add_argument(
         "--deterministic",

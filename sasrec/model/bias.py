@@ -3,7 +3,7 @@ bias.py - relative attention bias for nanoSASRec v7+ (SASRec in v7, HSTU in v8+)
 
 Instead of telling the model which slot an item sits in, a relative bias adds a learned number
 to each attention score based on how far apart the query and key items are: in steps
-(position) and in seconds (time). Both use the layouts in Meta's HSTU code, and each can be
+(position) and in seconds (time). Both use HSTU's layouts (Zhai et al. 2024), and each can be
 turned off with "none" (a dataset without timestamps has no time bias):
 
     position ("--rel-pos-bias")
@@ -15,7 +15,7 @@ turned off with "none" (a dataset without timestamps has no time bias):
 T5 (Raffel et al. 2020) buckets distances instead: 16 exact, then 16 log-spaced. nanoSASRec
 tried that layout for both biases and it tied with these (CURRICULUM v7).
 
-By default the time gap is measured from the query's own item: ts[i] - ts[j]. Meta's code measures
+By default the time gap is measured from the query's own item: ts[i] - ts[j]. HSTU measures
 it from the item being predicted, ts[i + 1] - ts[j], which stands in for the time of the request but
 at test time reads the test item's own timestamp. v7 and v9 offer it as an option
 ("--time-bias-from next", CURRICULUM v7), off by default.
@@ -36,7 +36,7 @@ POSITION_BIASES = ("none", "per-distance")
 TIME_BIASES = ("none", "log128")
 
 # log128: bucket = floor(ln(gap) / 0.301), so each bucket is e**0.301 ≈ 1.35x wider than the one
-# before. 0.301 and 128 are the values in Meta's HSTU code. On ML-20M about 66 buckets get used.
+# before. 0.301 and 128 are HSTU's values. On ML-20M about 66 buckets get used.
 NUM_LOG_TIME_BUCKETS = 128
 LOG_TIME_BUCKET_WIDTH = 0.301
 
@@ -65,7 +65,7 @@ def time_gaps(timestamps: torch.Tensor, query_timestamps: Optional[torch.Tensor]
 
     By default the query's time is its own item's: ts[i] - ts[j]. Pass query_timestamps to measure
     from another time instead. With the timestamp of the item each position predicts, this is
-    Meta's ts[i + 1] - ts[j] ("--time-bias-from next"): at serving time, the time of the request.
+    HSTU's ts[i + 1] - ts[j] ("--time-bias-from next"): at serving time, the time of the request.
 
     Unlike positional distances (the same for every user), time gaps are per user,
     so the shape is (batch_size, seq_len, seq_len), not (seq_len, seq_len).
@@ -78,7 +78,7 @@ class RelativeAttentionBias(nn.Module):
     """Learned relative position and/or time bias, added to the attention scores.
 
     per_head=True learns a separate value for every attention head, as nanoSASRec's v7 does.
-    per_head=False learns one value shared by all heads, as Meta's HSTU code does.
+    per_head=False learns one value shared by all heads, as HSTU does.
     """
 
     def __init__(

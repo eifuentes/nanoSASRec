@@ -61,7 +61,7 @@ def main():
         "--tf32",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Use TF32 matrix multiplies on CUDA, as Meta's HSTU configs do (DETAILS.md)",
+        help="Use TF32 matrix multiplies on CUDA, as HSTU's ML-20M setup does (DETAILS.md)",
     )
     parser.add_argument(
         "--deterministic",

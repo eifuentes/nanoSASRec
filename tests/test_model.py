@@ -25,11 +25,11 @@ MODELS = {
         rel_pos_bias="per-distance",
         rel_time_bias="log128",
     ),
-    # v7: Meta's bias forms with absolute positions on top
+    # v7: HSTU's bias forms with absolute positions on top
     "sasrec_relbias": lambda: SASRec(
         NUM_ITEMS, MAX_LEN, **SIZE, residual_gate="rezero", rel_pos_bias="per-distance", rel_time_bias="log128"
     ),
-    # v8: the HSTU layer as Meta writes it
+    # v8: the HSTU layer
     "hstu": lambda: HSTU(NUM_ITEMS, MAX_LEN, **SIZE),
     # v8 with every remaining flag switched back to nanoSASRec v0.3's HSTU
     "hstu_v0.3_details": lambda: HSTU(

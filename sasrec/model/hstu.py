@@ -1,8 +1,7 @@
 """
 hstu.py - Hierarchical Sequential Transduction Unit for nanoSASRec v8+
 
-The HSTU layer as Meta's research code writes it (generative-recommenders,
-research/modeling/sequential/hstu.py, the code behind the paper's ML-20M numbers):
+The HSTU layer (Zhai et al. 2024), as used for the paper's ML-20M numbers:
 
     normed = LayerNorm(x)                             no learned scale or shift
     U, V, Q, K = split(SiLU(normed @ W_uvqk))         φ1 = SiLU
@@ -18,7 +17,7 @@ Compared with SASRec's block:
       relative bias (bias.py) is learned per layer and shared across heads
 
 The differences from nanoSASRec's earlier HSTU that mattered are arguments, so each can be
-switched back on its own (CURRICULUM v8 also lists the ones that didn't). The defaults are Meta's, except two choices nanoSASRec keeps:
+switched back on its own (CURRICULUM v8 also lists the ones that didn't). The defaults are HSTU's, except two choices nanoSASRec keeps:
 the time bias measures from the query's own item, not the item being predicted (bias.py), and
 the model ends in a LayerNorm until v9 replaces it with L2 normalization.
 
@@ -38,9 +37,9 @@ import torch.nn.functional as F
 from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
 from .sasrec import init_weights
 
-# Meta's init: std 0.02 for the item embeddings, the UVQK projection and the relative bias
+# HSTU's init: std 0.02 for the item embeddings, the UVQK projection and the relative bias
 HSTU_INIT_STD = 0.02
-# Meta's LayerNorm epsilon in the HSTU layer
+# HSTU's LayerNorm epsilon
 HSTU_NORM_EPS = 1e-6
 
 
@@ -66,7 +65,7 @@ class HSTULayer(nn.Module):
         self.phi1 = phi1
 
         # LayerNorm on the block's input, so the projections never read the raw residual stream
-        # (the wiring that breaks SASRec in v5). Meta's has no learned scale or shift.
+        # (the wiring that breaks SASRec in v5). HSTU's has no learned scale or shift.
         # input_norm=False projects the raw stream, as nanoSASRec v0.3's HSTU did.
         self.input_norm = (
             nn.LayerNorm(embedding_dim, eps=HSTU_NORM_EPS, elementwise_affine=norm_affine)
@@ -78,12 +77,12 @@ class HSTULayer(nn.Module):
         if phi1 == "swish-layernorm":
             # nanoSASRec v0.3's φ1: h * sigmoid(LayerNorm(h)) over all four projections together
             self.uvqk_norm = nn.LayerNorm(4 * embedding_dim)
-        # this layer's own relative bias, shared by its heads, as in Meta's code (None for no bias)
+        # this layer's own relative bias, shared by its heads, as in HSTU (None for no bias)
         self.relative_bias = relative_bias
         # LayerNorm on the attention output: SiLU attention isn't normalized like softmax
         self.attn_norm = nn.LayerNorm(embedding_dim, eps=HSTU_NORM_EPS, elementwise_affine=norm_affine)
         self.dropout = nn.Dropout(p=dropout_rate)
-        # output projection, with a bias as in Meta's code
+        # output projection, with a bias as in HSTU
         self.out_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=True)
         if residual_gate == "rezero":
             # one learnable scalar on the residual branch, starting at 0 (ReZero, v6)
@@ -116,7 +115,7 @@ class HSTULayer(nn.Module):
             uvqk = F.silu(uvqk)
         else:
             uvqk = uvqk * torch.sigmoid(self.uvqk_norm(uvqk))
-        # Meta's order: gate, value, query, key
+        # HSTU's order: gate, value, query, key
         gate, value, query, key = uvqk.chunk(4, dim=-1)  # each (batch_size, seq_len, embedding_dim)
 
         # split heads: (batch_size, num_heads, seq_len, head_dim)
@@ -135,7 +134,7 @@ class HSTULayer(nn.Module):
         # ones are pushed toward zero. Unlike softmax, the weights don't sum to 1, so the
         # model can attend strongly to several items at once.
         attn_weights = F.silu(attn_scores)
-        # Meta divides by the sequence length n, a constant here (seq_len), to keep the sum of
+        # HSTU divides by the sequence length n, a constant here (seq_len), to keep the sum of
         # up to n weights in range. The LayerNorm after attention undoes a constant scale, and
         # leaving it out made no difference (CURRICULUM v8)
         attn_weights = attn_weights / seq_len
@@ -148,7 +147,7 @@ class HSTULayer(nn.Module):
 
         # U(X) gating: multiply the normalized attention output by the gate, feature by feature
         y = gate * self.attn_norm(attn)  # (batch_size, seq_len, embedding_dim)
-        # Meta: dropout on the gated output, before the output projection, and none on the
+        # HSTU: dropout on the gated output, before the output projection, and none on the
         # attention weights
         y = self.out_proj(self.dropout(y))
 
@@ -195,7 +194,7 @@ class HSTU(nn.Module):
             self.position_embedding_table = nn.Embedding(num_embeddings=max_seq_len - 1, embedding_dim=embedding_dim)
         self.dropout_embedding = nn.Dropout(p=dropout_rate)
 
-        # relative bias: every layer learns its own, shared by its heads, as in Meta's code
+        # relative bias: every layer learns its own, shared by its heads, as in HSTU
         def make_bias() -> Optional[RelativeAttentionBias]:
             if rel_pos_bias == "none" and rel_time_bias == "none":
                 return None
@@ -223,7 +222,7 @@ class HSTU(nn.Module):
                 for _ in range(num_blocks)
             ]
         )
-        # final LayerNorm, as SASRec has. Meta's code has none: it L2-normalizes the output
+        # final LayerNorm, as SASRec has. HSTU has none: it L2-normalizes the output
         # instead, which v9 adopts (final_norm=False).
         self.final_norm = nn.LayerNorm(embedding_dim) if final_norm else nn.Identity()
 
@@ -237,14 +236,14 @@ class HSTU(nn.Module):
             # nanoSASRec v0.3: truncated normal with std 1/sqrt(d) everywhere (v4), no input scaling
             self.apply(lambda m: init_weights(m, self.embedding_dim))
             return
-        # Meta's init (the module defaults cover the LayerNorms and the output projection's bias)
+        # HSTU's init (the module defaults cover the LayerNorms and the output projection's bias)
         # item embeddings: truncated normal, std 0.02, cut at 2 std
         nn.init.trunc_normal_(
             self.item_embedding_table.weight, std=HSTU_INIT_STD, a=-2 * HSTU_INIT_STD, b=2 * HSTU_INIT_STD
         )
         self.item_embedding_table.weight.data[0].zero_()  # padding
         if self.abs_pos_emb:
-            # Meta's HSTU re-initializes the input module's position embeddings with Xavier normal
+            # HSTU re-initializes the input's position embeddings with Xavier normal
             nn.init.xavier_normal_(self.position_embedding_table.weight)
         for module in self.modules():
             if isinstance(module, HSTULayer):
@@ -269,11 +268,11 @@ class HSTU(nn.Module):
         # convert item IDs to dense vectors
         h = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
         if self.init_scheme == "hstu":
-            # Meta scales the item embeddings by sqrt(d): with std 0.02 and d = 256 they enter
+            # HSTU scales the item embeddings by sqrt(d): with std 0.02 and d = 256 they enter
             # the residual stream at about 0.32 per feature, large next to each layer's first outputs
             h = h * math.sqrt(self.embedding_dim)
         if self.abs_pos_emb:
-            # forward positions: 0 is the oldest item the model reads. Meta's sequences are padded
+            # forward positions: 0 is the oldest item the model reads. HSTU's sequences are padded
             # on the right, so counting from the first real item gives the same positions.
             positions = (valid.cumsum(dim=1) - 1).clamp(min=0)  # (batch_size, seq_len)
             h = h + self.position_embedding_table(positions)

@@ -1,12 +1,12 @@
 """
 train_v9.py - HSTU's training recipe
 
-v8's model, trained the way Meta's HSTU configs train it (sasrec/loss.py):
+v8's model, trained the way HSTU trains it on ML-20M (sasrec/loss.py):
     - L2-normalize the outputs and the item embeddings, so scores are cosine similarities.
-      This replaces v8's final LayerNorm, as in Meta's code.
+      This replaces v8's final LayerNorm, as in HSTU.
     - Temperature 0.05: divide the logits by it, spreading cosine scores over [-20, 20]
     - 256 negatives drawn fresh at every position from the whole catalog, not one set per
-      user that skips the user's history. Meta's and eSASRec's code both draw per position.
+      user that skips the user's history. HSTU and eSASRec both draw per position.
       Zhai et al. (KDD 2023, ICML 2024) use 128 on ML-1M and ML-20M; eSASRec uses 256,
       which did better here (CURRICULUM v9).
     - Collision masking: a negative that happens to be the target is masked out of the
@@ -52,14 +52,14 @@ def main():
     parser.add_argument(
         "--norm-affine",
         action="store_true",
-        help="Give the layer's LayerNorms a learned scale and shift (Meta's have none)",
+        help="Give the layer's LayerNorms a learned scale and shift (HSTU's have none)",
     )
     parser.add_argument(
         "--phi1",
         type=str,
         default="silu",
         choices=["silu", "swish-layernorm"],
-        help="silu: Meta's φ1. swish-layernorm: h * sigmoid(LayerNorm(h)), nanoSASRec v0.3's φ1",
+        help="silu: HSTU's φ1. swish-layernorm: h * sigmoid(LayerNorm(h)), nanoSASRec v0.3's φ1",
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
     parser.add_argument("--epochs", type=int, default=100, help="Number of epochs for training")
@@ -87,7 +87,7 @@ def main():
         default="own",
         choices=["own", "next"],
         help="Where time gaps are measured from. own: each position's own item, ts[i] - ts[j]. next: the item it "
-        "predicts, ts[i + 1] - ts[j], as in Meta's code: at serving time, the time of the request (CURRICULUM v7)",
+        "predicts, ts[i + 1] - ts[j], as in HSTU: at serving time, the time of the request (CURRICULUM v7)",
     )
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=10, help="Evaluate every N epochs")
@@ -97,7 +97,7 @@ def main():
         "--tf32",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Use TF32 matrix multiplies on CUDA, as Meta's HSTU configs do (DETAILS.md)",
+        help="Use TF32 matrix multiplies on CUDA, as HSTU's ML-20M setup does (DETAILS.md)",
     )
     parser.add_argument(
         "--deterministic",
@@ -153,7 +153,7 @@ def main():
         num_heads=args.heads,
         norm_affine=args.norm_affine,
         phi1=args.phi1,
-        # with L2 normalization the output is normalized anyway, so no final LayerNorm (Meta's code)
+        # with L2 normalization the output is normalized anyway, so no final LayerNorm (as in HSTU)
         final_norm=not args.l2_norm,
     )
     num_params = sum(p.numel() for p in model.parameters())

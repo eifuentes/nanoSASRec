@@ -11,7 +11,7 @@ in the HSTU paper (Zhai et al., ICML 2024).
 Built on v8: same model and loss settings (256 negatives per user, temperature 1, no L2), so
 the target is the only change. Evaluation is unchanged too: the last position predicts the
 next item. Only 1 of the K targets is the next item, which is what HR@10 measures; CURRICULUM's
-appendix finds Dense All Action 8.5 points behind v8 on it.
+appendix finds Dense All Action 8.3 points behind v8 on it.
 
 Run: `uv run python train_v11.py --device cuda`
 

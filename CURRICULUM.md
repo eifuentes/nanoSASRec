@@ -681,14 +681,14 @@ The negatives' `logsumexp` is computed once per position and reused for every fu
 
 v11 uses v8's model and v8's loss settings (256 negatives per user, temperature 1), so the loss target is the only difference.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42, full-catalog eval; commit `b903041`):**
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42, full-catalog eval; commit `1aedc7e`):**
 
 | Variant | Test HR@10 | Test NDCG@10 |
 |---------|------------|--------------|
 | v8 (next item only) | **0.3308** | **0.1959** |
-| Dense All Action (K=10 horizon) | 0.2463 | 0.1341 |
+| Dense All Action (K=10 horizon) | 0.2476 | 0.1353 |
 
-Dense All Action is 8.5 points behind. Its validation HR@10 stops improving at about 0.27 from epoch 40 on, while v8 reaches 0.3658.
+Dense All Action is 8.3 points behind. Its validation HR@10 stops improving at about 0.27 from epoch 40 on, while v8 reaches 0.3658.
 
 **Why it doesn't work for next-item evaluation.** For a sequence of length 199 with horizon K=10, each position predicts its next 10 items. The next-item prediction (the diagonal) is 1 out of 10 targets, so only 10% of the gradient signal targets the metric we actually evaluate on. The other 90% optimizes for predicting items 2-10 steps ahead.
 

@@ -5,31 +5,53 @@ import torch
 
 import train_v4
 from sasrec.model import HSTU, SASRec
-from sasrec.model.sasrec import AttentionBlock, bucket_relative_positions, bucket_temporal_distances
+from sasrec.model.sasrec import AttentionBlock
 
 MAX_LEN = 9  # models see max_len - 1 = 8 positions
 SEQ_LEN = MAX_LEN - 1
 NUM_ITEMS = 30
+SIZE = dict(dropout_rate=0.0, embedding_dim=16, num_blocks=2, num_heads=2)
 
 MODELS = {
-    "sasrec": lambda: SASRec(NUM_ITEMS, MAX_LEN, dropout_rate=0.0, embedding_dim=16, num_blocks=2, num_heads=2),
-    "sasrec_rezero_relbias": lambda: SASRec(
+    # v6: absolute positions + ReZero
+    "sasrec": lambda: SASRec(NUM_ITEMS, MAX_LEN, **SIZE, residual_gate="rezero"),
+    # v7 with only the relative bias, no absolute positions
+    "sasrec_relbias_only": lambda: SASRec(
         NUM_ITEMS,
         MAX_LEN,
-        dropout_rate=0.0,
-        embedding_dim=16,
-        num_blocks=2,
-        num_heads=2,
+        **SIZE,
         residual_gate="rezero",
-        relative_bias=True,
+        abs_pos_emb=False,
+        rel_pos_bias="per-distance",
+        rel_time_bias="log128",
     ),
-    "hstu": lambda: HSTU(NUM_ITEMS, MAX_LEN, dropout_rate=0.0, embedding_dim=16, num_blocks=2, num_heads=2),
+    # v7: HSTU's bias forms with absolute positions on top
+    "sasrec_relbias": lambda: SASRec(
+        NUM_ITEMS, MAX_LEN, **SIZE, residual_gate="rezero", rel_pos_bias="per-distance", rel_time_bias="log128"
+    ),
+    # v8: the HSTU layer
+    "hstu": lambda: HSTU(NUM_ITEMS, MAX_LEN, **SIZE),
+    # v8 with every remaining flag switched back to nanoSASRec v0.3's HSTU
+    "hstu_v0.3_details": lambda: HSTU(
+        NUM_ITEMS,
+        MAX_LEN,
+        **SIZE,
+        abs_pos_emb=False,
+        input_norm=False,
+        init="sasrec",
+        residual_gate="rezero",
+        norm_affine=True,
+        phi1="swish-layernorm",
+    ),
+    # v9: no final LayerNorm, the output gets L2-normalized instead
+    "hstu_no_final_norm": lambda: HSTU(NUM_ITEMS, MAX_LEN, **SIZE, final_norm=False),
 }
 
 
 def _inputs():
     torch.manual_seed(0)
     items = torch.randint(1, NUM_ITEMS + 1, (2, SEQ_LEN))
+    items[0, :3] = 0  # one short history, padded on the left
     timestamps = torch.cumsum(torch.randint(0, 100_000, (2, SEQ_LEN)), dim=1)
     return items, timestamps
 
@@ -63,39 +85,6 @@ def test_model_cannot_see_the_future(name):
         changed = model(changed_items, changed_timestamps)
     assert torch.allclose(out[:, :-1], changed[:, :-1], atol=1e-6)
     assert not torch.allclose(out[:, -1], changed[:, -1])  # the last position does see it
-
-
-def test_position_buckets_are_exact_up_to_15_then_log_spaced():
-    distances = torch.arange(0, 199)
-    buckets = bucket_relative_positions(distances, max_distance=198)
-    assert buckets[:16].tolist() == list(range(16))  # one bucket per distance for the 16 most recent
-    # each log bucket starts ~17% farther back than the one before (the numbers CURRICULUM quotes)
-    starts = [int((buckets == b).nonzero()[0]) for b in range(16, 32)]
-    assert starts == [16, 19, 22, 26, 31, 36, 42, 49, 57, 66, 78, 91, 106, 124, 145, 170]
-    assert (buckets.diff() >= 0).all()  # farther never maps to a closer bucket
-    assert bucket_relative_positions(torch.tensor([-3]), max_distance=198).item() == 0  # future: masked anyway
-
-
-@pytest.mark.parametrize("model_class", [SASRec, HSTU])
-def test_models_bucket_positions_once_up_front(model_class):
-    # max_len 200, as in training: distances reach 198, so the log buckets are used too
-    kwargs = {"relative_bias": True} if model_class is SASRec else {}
-    model = model_class(NUM_ITEMS, 200, dropout_rate=0.0, embedding_dim=16, num_blocks=1, num_heads=2, **kwargs)
-    positions = torch.arange(199)
-    expected = bucket_relative_positions(positions.unsqueeze(1) - positions.unsqueeze(0), max_distance=198)
-    assert torch.equal(model.position_buckets, expected)
-    assert "position_buckets" not in model.state_dict()  # rebuilt on load, so checkpoints don't change
-
-
-def test_time_buckets_cover_seconds_to_about_two_weeks():
-    day = 86_400
-    seconds = torch.tensor([0, 1, 15, 60, 3_600, day, 13 * day, 15 * day, 365 * day])
-    buckets = bucket_temporal_distances(seconds).tolist()
-    assert buckets[:3] == [0, 1, 15]  # gaps under 16 seconds get their own bucket
-    assert buckets == sorted(buckets)
-    # The cap is set to 30 days, but rounding down means the last bucket starts at ~14.2 days
-    assert buckets[-3] == 30
-    assert buckets[-2] == buckets[-1] == 31
 
 
 def test_rezero_gate_starts_every_block_as_a_pass_through():

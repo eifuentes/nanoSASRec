@@ -1,7 +1,8 @@
 """checkpoint.py - save and resume v6+ training runs (train_v4.py has its own copy).
 
 Each run keeps its checkpoints in its own directory, named from the training
-arguments that change what the run computes. Re-running the same command
+arguments that change what the run computes and differ from their defaults, so
+adding a new flag doesn't rename existing runs. Re-running the same command
 finds that directory and continues from the latest checkpoint. That works
 after anything that kills the process: a crash, Ctrl-C, an out-of-memory kill,
 or a cloud preemption. Modal re-runs the command for you after a preemption;
@@ -19,7 +20,8 @@ import hashlib
 import json
 import os
 import random
-from argparse import Namespace
+from argparse import ArgumentParser, Namespace
+from typing import Optional
 
 import numpy as np
 import torch
@@ -40,17 +42,23 @@ ARGS_EXCLUDED_FROM_RUN_HASH = (
 )
 
 
-def run_dir(checkpoint_dir: str, script: str, args: Namespace) -> str:
+def _run_config(parser: ArgumentParser, args: Namespace) -> dict:
+    """The arguments that change the weights and differ from their defaults."""
+    return {k: v for k, v in vars(args).items() if k not in ARGS_EXCLUDED_FROM_RUN_HASH and v != parser.get_default(k)}
+
+
+def run_dir(checkpoint_dir: str, parser: ArgumentParser, args: Namespace) -> str:
     """Directory for this run's checkpoints, e.g. checkpoints/train_v7-ml-20m-seed42-3f9a1c2e."""
-    config = {k: v for k, v in vars(args).items() if k not in ARGS_EXCLUDED_FROM_RUN_HASH}
+    config = _run_config(parser, args)
     # Keep the first 8 hex characters (32 bits) of the hash: short enough to read in a path,
     # and long enough that two different configurations practically never share one.
     digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
-    name = os.path.splitext(os.path.basename(script))[0]
+    name = os.path.splitext(os.path.basename(parser.prog))[0]
     return os.path.join(checkpoint_dir, f"{name}-{args.dataset}-seed{args.seed}-{digest}")
 
 
 def _rng_state() -> dict:
+    """Snapshot every random number generator training draws from."""
     return {
         "python": random.getstate(),
         "numpy": np.random.get_state(),
@@ -61,6 +69,7 @@ def _rng_state() -> dict:
 
 
 def _set_rng_state(state: dict):
+    """Restore a snapshot from _rng_state(), so the next draws match an uninterrupted run."""
     random.setstate(state["python"])
     np.random.set_state(state["numpy"])
     torch.set_rng_state(state["torch"])
@@ -78,7 +87,7 @@ def save(directory: str, epoch: int, model: torch.nn.Module, optimizer: torch.op
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
         "rng": _rng_state(),
-        "args": vars(args),  # for humans inspecting the file; not used on restore
+        "args": vars(args),  # resume() checks these against the current arguments
     }
     path = os.path.join(directory, f"epoch_{epoch:04d}.pt")
     # Write to a temporary file, then rename. A crash or preemption mid-write leaves
@@ -87,8 +96,15 @@ def save(directory: str, epoch: int, model: torch.nn.Module, optimizer: torch.op
     os.replace(path + ".tmp", path)
 
 
-def resume(directory: str, model: torch.nn.Module, optimizer: torch.optim.Optimizer) -> int:
-    """Restore the latest checkpoint in `directory`, if any. Returns the number of completed epochs."""
+def resume(
+    directory: str, model: torch.nn.Module, optimizer: torch.optim.Optimizer, args: Optional[Namespace] = None
+) -> int:
+    """Restore the latest checkpoint in `directory`, if any. Returns the number of completed epochs.
+
+    With `args`, first check that the checkpoint was written with the same arguments. The
+    run name leaves out arguments at their defaults, so a run written before a default
+    changed has the same name as a new run with the new default; this stops it resuming.
+    """
     for path in sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True):
         try:
             # weights_only=False because the RNG states include NumPy arrays and tuples.
@@ -97,6 +113,8 @@ def resume(directory: str, model: torch.nn.Module, optimizer: torch.optim.Optimi
         except Exception as e:  # e.g. a file cut short by a crash outside the rename window
             print(f"WARNING: skipping unreadable checkpoint {path}: {e}")
             continue
+        if args is not None:
+            _check_same_args(path, state["args"], vars(args))
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])  # moves optimizer state to the parameters' device
         _set_rng_state(state["rng"])
@@ -104,3 +122,18 @@ def resume(directory: str, model: torch.nn.Module, optimizer: torch.optim.Optimi
         return state["epoch"]
     print(f"No checkpoint in {directory}, starting from scratch")
     return 0
+
+
+def _check_same_args(path: str, saved: dict, current: dict):
+    """Raise if an argument that changes the weights has a different value than when `path` was saved."""
+    changed = {
+        k: (saved[k], current[k])
+        for k in saved.keys() & current.keys()
+        if k not in ARGS_EXCLUDED_FROM_RUN_HASH and saved[k] != current[k]
+    }
+    if changed:
+        details = ", ".join(f"{k}: {old!r} -> {new!r}" for k, (old, new) in sorted(changed.items()))
+        raise ValueError(
+            f"{path} was saved with different arguments ({details}), probably because a default "
+            "changed. Delete its run directory or pass a new --checkpoint-dir to start fresh."
+        )

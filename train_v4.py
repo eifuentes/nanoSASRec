@@ -30,7 +30,7 @@ import math
 import os
 import random
 import subprocess
-from argparse import Namespace
+from argparse import ArgumentParser, Namespace
 from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional, Tuple
 
@@ -44,6 +44,7 @@ DATASETS = ("ml-1m", "ml-20m")
 
 
 def set_seed(seed: int):
+    """Seed Python, NumPy and torch, so user sampling, negative sampling, init and dropout repeat from run to run."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -91,6 +92,7 @@ def load_data(
 
 
 def load_item_titles(data_dir: str, dataset: str, item_id_map: Dict[int, str]) -> Dict[int, str]:
+    """Item ID -> movie title from titles.json, for the demo's readable output. Empty if the file is missing."""
     titles_path = f"{data_dir}/{dataset}/titles.json"
     if not os.path.exists(titles_path):
         return {}
@@ -110,9 +112,8 @@ def sample_batch(
         - positive targets are the shifted-by-one ground truth next items, shape(batch_size, max_len -1)
         - target of per user unseen items treated as negatives to be used in contrastive training, shape(batch_size, num_negs)
 
-    We use NumPy arrays for the batches because they are
-    memory-contiguous, which is required for efficient GPU processing.
-    PyTorch later handles these NumPy arrays very gracefully.
+    The batches are NumPy int64 arrays; torch.as_tensor turns them into LongTensors without a copy
+    on CPU.
     """
     # 1. Sample users
     # NOTE: random.sample is 'without replacement', gives unique users
@@ -181,12 +182,14 @@ def sample_batch(
 
 
 def init_weights(module: nn.Module, embedding_dim: int):
-    """Initialize weights using truncated normal distribution.
+    """Truncated normal init with std 1/sqrt(d), for embeddings and linear layers.
 
-    PyTorch defaults (Kaiming uniform for Linear, N(0,1) for nn.Embedding)
-    produce dot products with variance ~embedding_dim, saturating softmax
-    and causing vanishing gradients in early training. Truncated normal
-    with std=1/sqrt(d) keeps initial scores near zero for stable training.
+    PyTorch draws embeddings from N(0, 1). The model scores an item by a dot product of the final
+    output (LayerNorm-ed, so about unit scale per feature) with the item's embedding, so with
+    N(0, 1) embeddings the scores start with a std of about sqrt(d), around 7 at d = 50. The
+    softmax over the target and its negatives then starts far from chance: v2's first-epoch loss
+    is 18.3, against 5.55 for uniform guessing. std 1/sqrt(d) starts the scores near unit scale.
+    LayerNorm weights start at 1 and biases at 0; the padding row stays zero.
     """
     std = 1.0 / (embedding_dim**0.5)
     if isinstance(module, nn.Embedding):
@@ -203,6 +206,17 @@ def init_weights(module: nn.Module, embedding_dim: int):
 
 
 class SelfAttention(nn.Module):
+    """Multi-head causal self-attention.
+
+    Each position scores itself and every earlier position with softmax(Q Kᵀ / sqrt(head_dim)) and
+    takes that weighted mix of their values. Each head works in its own head_dim slice of
+    embedding_dim, which must divide by num_heads. Dropout on the attention weights
+    (new in v4) regularizes which positions each one attends to.
+
+    Only later positions are masked. Padding slots before a short history stay visible as keys:
+    they hold a position embedding and no item. The SASRec authors' code zeroes them instead.
+    """
+
     def __init__(self, embedding_dim: int, dropout_rate: float, num_heads: int = 1):
 
         super().__init__()
@@ -299,6 +313,13 @@ class SelfAttention(nn.Module):
 
 
 class AttentionBlock(nn.Module):
+    """One Transformer block: self-attention, then a feed-forward network.
+
+    By default it is pre-LayerNorm, x + Dropout(sublayer(LayerNorm(x))), the formula in the SASRec
+    paper. residual_from and kv_from rewire it the way the authors' released code does, to compare
+    the two (CURRICULUM v4 and v5); the comments in __init__ explain each wire.
+    """
+
     def __init__(
         self,
         dropout_rate: float,
@@ -345,6 +366,7 @@ class AttentionBlock(nn.Module):
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         # forward attention: the queries always read LayerNorm(x)
+        """x: (batch_size, seq_len, embedding_dim) -> the same shape."""
         normed = self.norm_attn(x)
         y = self.attn(normed, mask=mask, key_value_input=x if self.is_kv_from_input else None)
         # apply attention dropout
@@ -361,6 +383,13 @@ class AttentionBlock(nn.Module):
 
 
 class SASRec(nn.Module):
+    """SASRec with v4's refinements: truncated normal init, reversed position embeddings, attention
+    dropout and a configurable feed-forward network.
+
+    The output at position t is the model's guess at the embedding of item t + 1, scored against
+    items by a dot product with the same item embedding table.
+    """
+
     def __init__(
         self,
         num_items: int,
@@ -405,21 +434,21 @@ class SASRec(nn.Module):
         self.apply(lambda m: init_weights(m, embedding_dim))
         # create boolean mask to protect causality in forward pass
         # aka each position not having scores associated with positions to the right of it
-        # NOTE: do not need to add other 2 dimensions to `ones`` creation due to broadcasting in masked_fill later
+        # NOTE: do not need to add other 2 dimensions to `ones` creation due to broadcasting in masked_fill later
         mask = torch.triu(torch.ones((max_seq_len - 1, max_seq_len - 1)), diagonal=1).bool()
         self.register_buffer("causal_mask", mask)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0 -> (batch_size, seq_len, embedding_dim)."""
         batch_size, seq_len = x.size()
         # convert item IDs to dense vectors
         item_embeddings = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
         # convert item positions to dense vectors
-        # NOTE: Reversed positional indexing (Huang 2025, arxiv: 2504.09596):
-        # With forward indexing e.g. a 5-item user predicts from position 4 while a
-        # 200-item user predicts from position 199. the model must learn that
-        # different position embeddings all mean "predict next item."
-        # With reversed indexing, the prediction position is always embedding 0,
-        # so the model consistently learns "how far back is this item."
+        # NOTE: Reversed positional indexing (Huang 2025, arxiv: 2504.09596): index 0 is the
+        # most recent position, the one that predicts. Here every sequence is left-padded to the
+        # same length, so forward indexing already gives the prediction a fixed slot (the last),
+        # and the two schemes are the same table with its rows relabeled. Reversal matters when
+        # sequence lengths vary, e.g. with right padding or unpadded batches.
         positions = torch.arange(seq_len - 1, -1, -1, device=x.device)
         position_embeddings = self.position_embedding_table(positions)  # (seq_len, embedding_dim)
         # add them together
@@ -526,7 +555,9 @@ def evaluate(
         # Rank of the ground truth = how many items score strictly higher than it
         gt_indices = torch.tensor(batch_gts, dtype=torch.long, device=device) - 1  # item id -> column
         gt_scores = scores_batch[torch.arange(end - start, device=device), gt_indices]  # (batch_size,)
-        ranks = (scores_batch > gt_scores.unsqueeze(1)).sum(dim=1)  # (batch_size,)
+        # Written as "not <=" so a NaN score counts as higher: a model whose scores are NaN
+        # ranks its targets last instead of first
+        ranks = (~(scores_batch <= gt_scores.unsqueeze(1))).sum(dim=1)  # (batch_size,)
 
         # Convert ranks to metrics
         for rank in ranks.cpu().tolist():
@@ -540,6 +571,10 @@ def evaluate(
 
 
 def demo(user, model, user_train, user_valid, user_test, num_items, max_len, device, titles):
+    """Print one user's recent history, held-out test item and the model's top 10 over the whole
+    catalog, with seen items left out. A quick look at what the model learned, not a metric.
+    """
+
     def name(item_id):
         return titles.get(item_id, f"item_{item_id}")
 
@@ -585,7 +620,8 @@ def demo(user, model, user_train, user_valid, user_test, num_items, max_len, dev
 # Checkpoints: save and resume training runs
 # ---------------------------------------------------------------------------
 # Each run keeps its checkpoints in its own directory, named from the training arguments
-# that change what the run computes. Re-running the same command finds that directory and
+# that change what the run computes and differ from their defaults, so adding a new flag
+# doesn't rename existing runs. Re-running the same command finds that directory and
 # continues from the latest checkpoint, after anything that kills the process: a crash,
 # Ctrl-C, an out-of-memory kill, or a cloud preemption. A checkpoint holds the model, the
 # optimizer, and the state of every random number generator training draws from, so a
@@ -605,13 +641,16 @@ ARGS_EXCLUDED_FROM_RUN_HASH = (
 )
 
 
-def checkpoint_run_dir(checkpoint_dir: str, script: str, args: Namespace) -> str:
+def checkpoint_run_dir(checkpoint_dir: str, parser: ArgumentParser, args: Namespace) -> str:
     """Directory for this run's checkpoints, e.g. checkpoints/train_v4-ml-20m-seed42-3f9a1c2e."""
-    config = {k: v for k, v in vars(args).items() if k not in ARGS_EXCLUDED_FROM_RUN_HASH}
+    # the arguments that change the weights and differ from their defaults
+    config = {
+        k: v for k, v in vars(args).items() if k not in ARGS_EXCLUDED_FROM_RUN_HASH and v != parser.get_default(k)
+    }
     # Keep the first 8 hex characters (32 bits) of the hash: short enough to read in a path,
     # and long enough that two different configurations practically never share one.
     digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
-    name = os.path.splitext(os.path.basename(script))[0]
+    name = os.path.splitext(os.path.basename(parser.prog))[0]
     return os.path.join(checkpoint_dir, f"{name}-{args.dataset}-seed{args.seed}-{digest}")
 
 
@@ -629,7 +668,7 @@ def save_checkpoint(directory: str, epoch: int, model: nn.Module, optimizer: tor
             "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
             "mps": torch.mps.get_rng_state() if torch.backends.mps.is_available() else None,
         },
-        "args": vars(args),  # for humans inspecting the file; not used on restore
+        "args": vars(args),  # resume_checkpoint() checks these against the current arguments
     }
     path = os.path.join(directory, f"epoch_{epoch:04d}.pt")
     # Write to a temporary file, then rename. A crash or preemption mid-write leaves
@@ -638,8 +677,13 @@ def save_checkpoint(directory: str, epoch: int, model: nn.Module, optimizer: tor
     os.replace(path + ".tmp", path)
 
 
-def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.Optimizer) -> int:
-    """Restore the latest checkpoint in `directory`, if any. Returns the number of completed epochs."""
+def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.Optimizer, args: Namespace) -> int:
+    """Restore the latest checkpoint in `directory`, if any. Returns the number of completed epochs.
+
+    First check that the checkpoint was written with the same arguments. The run name leaves
+    out arguments at their defaults, so a run written before a default changed has the same
+    name as a new run with the new default; this stops it resuming.
+    """
     for path in sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True):
         try:
             # weights_only=False because the RNG states include NumPy arrays and tuples.
@@ -648,6 +692,17 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
         except Exception as e:  # e.g. a file cut short by a crash outside the rename window
             print(f"WARNING: skipping unreadable checkpoint {path}: {e}")
             continue
+        changed = {
+            k: (state["args"][k], v)
+            for k, v in vars(args).items()
+            if k in state["args"] and k not in ARGS_EXCLUDED_FROM_RUN_HASH and state["args"][k] != v
+        }
+        if changed:
+            details = ", ".join(f"{k}: {old!r} -> {new!r}" for k, (old, new) in sorted(changed.items()))
+            raise ValueError(
+                f"{path} was saved with different arguments ({details}), probably because a default "
+                "changed. Delete its run directory or pass a new --checkpoint-dir to start fresh."
+            )
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])  # moves optimizer state to the parameters' device
         rng = state["rng"]
@@ -670,6 +725,11 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
 
 
 def main():
+    """Train v4 with the command-line settings, validate every --eval-every epochs, then report
+    test metrics once and run the demo.
+
+    Re-running the same command resumes from the latest checkpoint.
+    """
     parser = argparse.ArgumentParser(description="nanoSASRec train v4")
     parser.add_argument("--dataset", type=str, default="ml-1m", choices=DATASETS, help="Dataset to use")
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
@@ -758,13 +818,14 @@ def main():
     # create and setup Adam optimizer
     # betas=(0.9, 0.98) from original Transformer paper, PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
+    # an "epoch" is num_users // batch_size batches of randomly drawn users: about one pass, not each user exactly once
     batches_per_epoch = num_users // args.batch_size
     print("Estimate batches per epoch:", batches_per_epoch)
 
-    # Resume from this run's latest checkpoint, if there is one (e.g. after Modal preempts the container).
+    # Resume from this run's latest checkpoint, if there is one (e.g. after a cloud GPU is preempted; see remote.py).
     # Same arguments -> same run directory, so re-running the same command continues where it left off.
-    run_checkpoint_dir = checkpoint_run_dir(args.checkpoint_dir, parser.prog, args)
-    start_epoch = resume_checkpoint(run_checkpoint_dir, model, optimizer)
+    run_checkpoint_dir = checkpoint_run_dir(args.checkpoint_dir, parser, args)
+    start_epoch = resume_checkpoint(run_checkpoint_dir, model, optimizer, args)
 
     # Training loop
     for epoch in range(start_epoch, args.epochs):
@@ -809,10 +870,11 @@ def main():
 
             # Calculate Sampled Softmax Loss (SSML)
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
-            # NOTE: the version used below is numerically unstable solution
-            # if any negative scores are large (say > 80), exp(80) overflows float32.
-            # This won't happen in early training but could in later epochs
-            # as the model becomes more confident
+            # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
+            # about 88, and inf / inf gives NaN. This won't happen in early training but could in
+            # later epochs as the model becomes more confident. Multiplying by the padding mask
+            # below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the stable
+            # logsumexp form (sasrec/loss.py).
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(

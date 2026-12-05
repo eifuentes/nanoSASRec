@@ -1,20 +1,28 @@
 """
-train_v9.py - HSTU with φ1 SwishLayerNorm pre-activation
+train_v9.py - HSTU's training recipe
 
-Adds nonlinearity to the HSTU projection stack by combining Q, K, V, U
-into a single linear projection and applying SwishLayerNorm (x * sigmoid(LayerNorm(x)))
-before splitting. This makes all four projections nonlinear functions of the input,
-changing the function class of the attention mechanism.
+v8's model, trained the way HSTU trains it on ML-20M (sasrec/loss.py):
+    - L2-normalize the outputs and the item embeddings, so scores are cosine similarities.
+      This replaces v8's final LayerNorm, as in HSTU.
+    - Temperature 0.05: divide the logits by it, spreading cosine scores over [-20, 20]
+    - 256 negatives drawn fresh at every position from the whole catalog, not one set per
+      user that skips the user's history. HSTU and eSASRec both draw per position.
+      Zhai et al. (KDD 2023, ICML 2024) use 128 on ML-1M and ML-20M; eSASRec uses 256,
+      which did better here (CURRICULUM v9).
+    - Collision masking: a negative that happens to be the target is masked out of the
+      softmax. With per-position negatives this actually happens.
+CURRICULUM v9 tests the number of negatives, per-user against per-position, and the temperature.
 
-Architecture is identical to v8 except for the combined UVQK projection with
-φ1 pre-activation in sasrec/model/hstu.py.
+--phi1 and --norm-affine, v8's two best details, stay as flags; CURRICULUM v9 shows they don't
+help under this recipe. v8's other layer flags keep HSTU's defaults.
 
 Run: `uv run python train_v9.py --device cuda`
 
 References:
-    - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU architecture, φ1 pre-activation
-    - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers
+    - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU architecture and training setup
+    - Zhai et al., KDD 2023 (arxiv: 2306.04039) - Sampled softmax with L2 norm and temperature
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - Sampled Softmax loss
+    - Tikhonovich et al., RecSys 2025 (arxiv: 2508.06450) - eSASRec, 256 negatives per position
 """
 
 import argparse
@@ -25,9 +33,10 @@ from datetime import datetime, timezone
 import torch
 from torch.optim import Adam
 
-from sasrec import checkpoint, get_git_sha, set_seed
-from sasrec.dataset import load_data, load_item_titles, sample_batch
+from sasrec import checkpoint, get_git_sha, set_seed, set_tf32
+from sasrec.dataset import load_data, load_item_titles, sample_batch, sample_negatives_per_position
 from sasrec.evaluate import demo, evaluate
+from sasrec.loss import sampled_softmax_loss
 from sasrec.model import HSTU
 
 # Possible datasets for training
@@ -44,13 +53,58 @@ def main():
     parser.add_argument("--dim", type=int, default=256, help="Embedding dimension size")
     parser.add_argument("--blocks", type=int, default=8, help="Number of attention blocks")
     parser.add_argument("--heads", type=int, default=8, help="Number of attention heads")
+    parser.add_argument(
+        "--norm-affine",
+        action="store_true",
+        help="Give the layer's LayerNorms a learned scale and shift (HSTU's have none)",
+    )
+    parser.add_argument(
+        "--phi1",
+        type=str,
+        default="silu",
+        choices=["silu", "swish-layernorm"],
+        help="silu: HSTU's φ1. swish-layernorm: h * sigmoid(LayerNorm(h)), which normalizes inside the projection",
+    )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
-    parser.add_argument("--epochs", type=int, default=50, help="Number of epochs for training")
-    parser.add_argument("--num-negatives", type=int, default=512, help="Number of negatives to sample for training")
+    parser.add_argument("--epochs", type=int, default=100, help="Number of epochs for training")
+    parser.add_argument(
+        "--negatives",
+        type=str,
+        default="position",
+        choices=["user", "position"],
+        help="How negatives are drawn (sasrec/loss.py). user: one set per user, reused at every position, "
+        "skipping the user's history. position: a fresh set at every position from the whole catalog",
+    )
+    parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
+    parser.add_argument(
+        "--temperature", type=float, default=0.05, help="Divide the logits by this before the softmax. HSTU uses 0.05"
+    )
+    parser.add_argument(
+        "--l2-norm",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="L2-normalize outputs and item embeddings, so scores are cosine similarities. Also drops v8's final "
+        "LayerNorm, as HSTU does",
+    )
+    parser.add_argument(
+        "--time-bias-from",
+        type=str,
+        default="own",
+        choices=["own", "next"],
+        help="Where time gaps are measured from. own: each position's own item, ts[i] - ts[j]. next: the item it "
+        "predicts, ts[i + 1] - ts[j], as in HSTU; evaluation then reads the held-out item's timestamp, standing in "
+        "for the time of the request (CURRICULUM v7, issue #45)",
+    )
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=10, help="Evaluate every N epochs")
     parser.add_argument("--device", type=str, default="cpu", help="Device to run computation")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
+    parser.add_argument(
+        "--tf32",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use TF32 matrix multiplies on CUDA, as HSTU's ML-20M setup does (DETAILS.md)",
+    )
     parser.add_argument(
         "--deterministic",
         action="store_true",
@@ -72,6 +126,7 @@ def main():
 
     # set seed across python, numpy, and torch
     set_seed(args.seed, deterministic=args.deterministic)
+    set_tf32(args.tf32)
 
     # Determine device
     device = torch.device(args.device)
@@ -88,8 +143,10 @@ def main():
         item_id_map,
         user_train_ts,
         user_valid_ts,
-        _,
+        user_test_ts,
     ) = load_data(args.data_dir, args.dataset)
+    # HSTU's time bias reads timestamps, which data.py writes for both MovieLens datasets
+    assert user_train_ts, "no timestamps in this split: re-run data.py to write them"
     print("Dataset Lengths:", len(user_train), len(user_valid), len(user_test))
     # load titles for future demos
     titles = load_item_titles(args.data_dir, args.dataset, item_id_map)
@@ -102,6 +159,10 @@ def main():
         embedding_dim=args.dim,
         num_blocks=args.blocks,
         num_heads=args.heads,
+        norm_affine=args.norm_affine,
+        phi1=args.phi1,
+        # with L2 normalization the output is normalized anyway, so no final LayerNorm (as in HSTU)
+        final_norm=not args.l2_norm,
     )
     num_params = sum(p.numel() for p in model.parameters())
     print(f"Model parameters: {num_params:,}")
@@ -115,8 +176,8 @@ def main():
 
     # Resume from this run's latest checkpoint, if there is one (e.g. after Modal preempts the container).
     # Same arguments -> same run directory, so re-running the same command continues where it left off.
-    run_checkpoint_dir = checkpoint.run_dir(args.checkpoint_dir, parser.prog, args)
-    start_epoch = checkpoint.resume(run_checkpoint_dir, model, optimizer)
+    run_checkpoint_dir = checkpoint.run_dir(args.checkpoint_dir, parser, args)
+    start_epoch = checkpoint.resume(run_checkpoint_dir, model, optimizer, args)
 
     # Training loop
     for epoch in range(start_epoch, args.epochs):
@@ -129,59 +190,51 @@ def main():
             # Zero out last loops gradient accumulations
             optimizer.zero_grad()
 
-            # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
+            # Sampled input user sequences, causal preserving target positives, and, with --negatives user, one set of negatives per user
             # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
             # each row in batch_size is a sampled user
-            input_seq, pos_seq, neg_seq, input_timestamps = sample_batch(
+            batch = sample_batch(
                 user_train,
                 num_users=num_users,
                 num_items=num_items,
                 max_len=args.max_len,
                 batch_size=args.batch_size,
-                num_negs=args.num_negatives,
-                timestamps=user_train_ts,
+                num_negs=args.num_negatives if args.negatives == "user" else 0,
+                timestamps=user_train_ts or None,  # {} when the split has no timestamps
+                # --time-bias-from next also needs each target's timestamp
+                target_timestamps=args.time_bias_from == "next",
             )
+            input_seq, pos_seq, neg_seq, input_timestamps = batch[:4]
+            query_timestamps = None
+            if args.time_bias_from == "next":
+                query_timestamps = torch.as_tensor(batch[4]).to(device)  # (batch_size, seq_len)
 
             # Convert numpy int64 arrays to torch LongTensors
             input_seq = torch.as_tensor(input_seq).to(device)  # (batch_size, seq_len)
             pos_seq = torch.as_tensor(pos_seq).to(device)  # (batch_size, seq_len)
             neg_seq = torch.as_tensor(neg_seq).to(device)  # (batch_size, num_negs)
-            assert input_timestamps is not None, "HSTU requires timestamps - re-run data.py to generate them"
-            input_timestamps = torch.as_tensor(input_timestamps).to(device)  # (batch_size, seq_len)
+            if input_timestamps is not None:
+                input_timestamps = torch.as_tensor(input_timestamps).to(device)  # (batch_size, seq_len)
 
             # Determine embeddings for input, positive and negative sequences
             output_embedding_seq = model.forward(
-                input_seq, timestamps=input_timestamps
+                input_seq, timestamps=input_timestamps, query_timestamps=query_timestamps
             )  # (batch_size, seq_len, embedding_dim)
-            pos_embedding_seq = model.item_embedding_table(pos_seq)  # (batch_size, seq_len, embedding_dim)
-            neg_embedding_seq = model.item_embedding_table(neg_seq)  # (batch_size, num_negs, embedding_dim)
+            # Negatives: one set per user from sample_batch, or a fresh set at every position
+            if args.negatives == "position":
+                neg_seq = sample_negatives_per_position(pos_seq, num_items, args.num_negatives)
 
-            # Calculate the scores aka logits with the processed input sequence for the positive and negative examples each
-            pos_logits_seq = torch.multiply(output_embedding_seq, pos_embedding_seq).sum(
-                dim=-1
-            )  # (batch_size, seq_len)
-            neg_logits_seq = torch.matmul(
-                output_embedding_seq, neg_embedding_seq.transpose(1, 2)
-            )  # size(batch_size, seq_len, num_negs)
-
-            # Calculate Sampled Softmax Loss (SSML)
+            # Calculate Sampled Softmax Loss (SSML), see sasrec/loss.py
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
-            # Stable logsumexp form of the same sampled-softmax objective.
-            # stack positive and negatives together: (batch_size, seq_len, 1 + num_negs)
-            logits_seq = torch.cat([pos_logits_seq.unsqueeze(dim=-1), neg_logits_seq], dim=-1)
-            # logsumexp across candidates, then subtract the positive score
-            loss = torch.logsumexp(logits_seq, dim=-1) - pos_logits_seq
-
-            # Apply mask to remove sequences that have padding values as positive targets
-            # which are invalid targets and add noise to the loss signal
-            # Example:
-            # original (padded):  [0, 0, 0, A, B, C]
-            #             input:  [0, 0, 0, A, B]     (padded[:-1])
-            #            target:  [0, 0, A, B, C]     (padded[1:])
-            mask = pos_seq != 0  # boolean True where pad value `0` is not present
-            loss = loss * mask
-            # preserves averaging with variable padded sequences over only valid positions
-            ssml = loss.sum() / mask.sum()
+            # Positions whose target is padding are left out of the average.
+            ssml = sampled_softmax_loss(
+                output_embedding_seq,
+                pos_seq,
+                neg_seq,
+                model.item_embedding_table,
+                temperature=args.temperature,
+                l2_norm=args.l2_norm,
+            )
             # Conduct backwards propagation and update parameters
             ssml.backward()
             optimizer.step()
@@ -206,6 +259,9 @@ def main():
                     topk=args.topk,
                     user_train_ts=user_train_ts,
                     user_valid_ts=user_valid_ts,
+                    l2_norm=args.l2_norm,
+                    user_test_ts=user_test_ts,
+                    time_bias_from=args.time_bias_from,
                 )
             # log metrics and loss so far
             avg_loss = epoch_loss / batches_per_epoch
@@ -244,6 +300,9 @@ def main():
             topk=args.topk,
             user_train_ts=user_train_ts,
             user_valid_ts=user_valid_ts,
+            l2_norm=args.l2_norm,
+            user_test_ts=user_test_ts,
+            time_bias_from=args.time_bias_from,
         )
     ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
     print(
@@ -269,6 +328,9 @@ def main():
                 titles,
                 user_train_ts=user_train_ts,
                 user_valid_ts=user_valid_ts,
+                l2_norm=args.l2_norm,
+                user_test_ts=user_test_ts,
+                time_bias_from=args.time_bias_from,
             )
 
 

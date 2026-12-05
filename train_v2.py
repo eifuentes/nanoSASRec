@@ -30,6 +30,7 @@ DATASETS = ("ml-1m", "ml-20m")
 
 
 def set_seed(seed: int):
+    """Seed Python, NumPy and torch, so user sampling, negative sampling, init and dropout repeat from run to run."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -63,6 +64,7 @@ def load_data(
 
 
 def load_item_titles(data_dir: str, dataset: str, item_id_map: Dict[int, str]) -> Dict[int, str]:
+    """Item ID -> movie title from titles.json, for the demo's readable output. Empty if the file is missing."""
     titles_path = f"{data_dir}/{dataset}/titles.json"
     if not os.path.exists(titles_path):
         return {}
@@ -82,9 +84,8 @@ def sample_batch(
         - positive targets are the shifted-by-one ground truth next items, shape(batch_size, max_len -1)
         - target of per user unseen items treated as negatives to be used in contrastive training, shape(batch_size, num_negs)
 
-    We use NumPy arrays for the batches because they are
-    memory-contiguous, which is required for efficient GPU processing.
-    PyTorch later handles these NumPy arrays very gracefully.
+    The batches are NumPy int64 arrays; torch.as_tensor turns them into LongTensors without a copy
+    on CPU.
     """
     # 1. Sample users
     # NOTE: random.sample is 'without replacement', gives unique users
@@ -148,6 +149,16 @@ def sample_batch(
 
 
 class SelfAttention(nn.Module):
+    """Multi-head causal self-attention.
+
+    Each position scores itself and every earlier position with softmax(Q Kᵀ / sqrt(head_dim)) and
+    takes that weighted mix of their values. Each head works in its own head_dim slice of
+    embedding_dim, which must divide by num_heads.
+
+    Only later positions are masked. Padding slots before a short history stay visible as keys:
+    they hold a position embedding and no item. The SASRec authors' code zeroes them instead.
+    """
+
     def __init__(self, embedding_dim: int, num_heads: int = 1):
 
         super().__init__()
@@ -231,6 +242,13 @@ class SelfAttention(nn.Module):
 
 
 class AttentionBlock(nn.Module):
+    """One pre-LayerNorm Transformer block: x + Dropout(Attention(LayerNorm(x))), then
+    x + Dropout(FFN(LayerNorm(x))).
+
+    Each output is added back onto x itself, the formula in the SASRec paper. CURRICULUM v4 shows
+    how the authors' released code wires it differently.
+    """
+
     def __init__(self, dropout_rate: float, embedding_dim: int, num_heads: int = 1):
 
         super().__init__()
@@ -251,6 +269,7 @@ class AttentionBlock(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # forward attention
+        """x: (batch_size, seq_len, embedding_dim) -> the same shape."""
         y = self.norm_attn(x)
         y = self.attn(y)
         y = self.dropout_attn(y)
@@ -263,6 +282,14 @@ class AttentionBlock(nn.Module):
 
 
 class SASRec(nn.Module):
+    """SASRec (Kang & McAuley 2018): item embeddings plus learned position embeddings, a stack of
+    causal attention blocks, then a final LayerNorm.
+
+    The output at position t is the model's guess at the embedding of item t + 1. Items are scored
+    by a dot product with the same item embedding table, so input and output share one set of
+    item vectors.
+    """
+
     def __init__(
         self,
         num_items: int,
@@ -293,6 +320,7 @@ class SASRec(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0 -> (batch_size, seq_len, embedding_dim)."""
         batch_size, seq_len = x.size()
         # convert item IDs to dense vectors
         item_embeddings = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
@@ -323,6 +351,16 @@ def evaluate(
     mode: str = "valid",
     topk: int = 10,
 ) -> Tuple[float, float]:
+    """Sampled HR@K and NDCG@K, the SASRec paper's protocol.
+
+    The held-out item is ranked against 100 random items the user hasn't interacted with.
+    mode="valid" reads the training history and ranks the validation item; mode="test" reads
+    train + validation and ranks the test item. Fast, but sampled metrics run higher than ranking
+    the whole catalog and can reorder models (Krichene & Rendle 2020), so v4 ranks the full catalog.
+
+    Returns:
+        (HR@K, NDCG@K), averaged over all users
+    """
     hrs, ndcgs = [], []
     eval_max_len = max_len - 1  # required to match training
     for user in range(1, num_users + 1):
@@ -380,7 +418,9 @@ def evaluate(
         eval_scores = torch.multiply(output_pred, candidate_embeddings).sum(dim=-1)  # (101,)
 
         # rank of ground truth among all candidates (0-indexed)
-        rank = (eval_scores > eval_scores[0]).sum().item()  # how many negatives scored higher
+        # how many negatives scored higher. Written as "not <=" so a NaN score counts as higher:
+        # a model whose scores are NaN ranks its targets last instead of first
+        rank = (~(eval_scores <= eval_scores[0])).sum().item()
 
         # HR@10: did ground truth land in top 10?
         hr = 1.0 if rank < topk else 0.0
@@ -397,6 +437,10 @@ def evaluate(
 
 
 def demo(user, model, user_train, user_valid, user_test, num_items, max_len, device, titles):
+    """Print one user's recent history, held-out test item and the model's top 10 over the whole
+    catalog, with seen items left out. A quick look at what the model learned, not a metric.
+    """
+
     def name(item_id):
         return titles.get(item_id, f"item_{item_id}")
 
@@ -439,6 +483,9 @@ def demo(user, model, user_train, user_valid, user_test, num_items, max_len, dev
 
 
 def main():
+    """Train v2 with the command-line settings, validate every --eval-every epochs, then report
+    test metrics once and run the demo.
+    """
     parser = argparse.ArgumentParser(description="nanoSASRec train v2")
     parser.add_argument("--dataset", type=str, default="ml-1m", choices=DATASETS, help="Dataset to use")
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
@@ -487,6 +534,7 @@ def main():
     # create and setup Adam optimizer
     # betas=(0.9, 0.98) from original Transformer paper, PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
+    # an "epoch" is num_users // batch_size batches of randomly drawn users: about one pass, not each user exactly once
     batches_per_epoch = num_users // args.batch_size
     print("Estimate batches per epoch:", batches_per_epoch)
 
@@ -533,10 +581,11 @@ def main():
 
             # Calculate Sampled Softmax Loss (SSML)
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
-            # NOTE: the version used below is numerically unstable solution
-            # if any negative scores are large (say > 80), exp(80) overflows float32.
-            # This won't happen in early training but could in later epochs
-            # as the model becomes more confident
+            # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
+            # about 88, and inf / inf gives NaN. This won't happen in early training but could in
+            # later epochs as the model becomes more confident. Multiplying by the padding mask
+            # below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the stable
+            # logsumexp form (sasrec/loss.py).
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(

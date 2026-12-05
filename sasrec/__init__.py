@@ -1,3 +1,18 @@
+"""
+sasrec - the code that train_v6.py and later versions share
+
+v1-v4 are single files, so each lesson can be read top to bottom. From v6 on, the parts that
+stay the same from version to version live here, and each train_vN.py shows only what it adds:
+
+    model/       SASRec (v6, v7) and HSTU (v8+), plus the relative attention bias (v7+)
+    dataset.py   loading the train/valid/test split and sampling training batches
+    loss.py      sampled softmax loss, with per-user or per-position negatives
+    evaluate.py  full-catalog HR@K and NDCG@K, and a top-10 demo for one user
+    checkpoint.py  saving and resuming runs
+
+This file holds the run setup every script calls first: seeding and TF32.
+"""
+
 import os
 import random
 
@@ -32,8 +47,20 @@ def set_seed(seed: int, deterministic: bool = False):
         torch.use_deterministic_algorithms(True)
 
 
+def set_tf32(enabled: bool):
+    """Let CUDA matrix multiplies and convolutions use TF32 on Ampere and newer GPUs (the A10 is one).
+
+    TF32 keeps float32's range but rounds the inputs of each multiply to 10 mantissa bits. On the
+    A10 its peak throughput is about twice float32's, and results change only in their last digits.
+    HSTU's ML-20M setup (Zhai et al. 2024) turns it on; nanoSASRec's v6+ scripts do too, so
+    they compare like for like (DETAILS.md). No effect on CPU or Apple GPUs.
+    """
+    torch.backends.cuda.matmul.allow_tf32 = enabled
+    torch.backends.cudnn.allow_tf32 = enabled
+
+
 def get_git_sha() -> str:
-    """Get current git SHA for experiment tracking."""
+    """The current commit's short SHA, printed at the start of a run so results can be traced to code."""
     try:
         import subprocess
 

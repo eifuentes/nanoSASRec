@@ -26,6 +26,7 @@ Usage:
 """
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -126,40 +127,11 @@ def load_ml20m_raw(data_dir: str):
     return interactions
 
 
-def load_beauty_raw(data_dir: str):
-    """
-    Load Amazon Beauty interactions.
-
-    NOTE: We use the preprocessed version from the BERT4Rec / SASRec repos.
-    Download it manually from:
-      https://github.com/FeiSun/BERT4Rec/tree/master/data
-    Place the file as data/beauty/Beauty.txt
-    Each line: user_id item_id1 item_id2 ...  (already sorted by time)
-    """
-    txt_path = os.path.join(data_dir, "beauty", "Beauty.txt")
-    if not os.path.exists(txt_path):
-        print("\n  Amazon Beauty requires manual download.")
-        print("  Download from: https://github.com/FeiSun/BERT4Rec/tree/master/data")
-        print(f"  Place the file at: {txt_path}")
-        print("  Format: one line per user, space-separated item IDs in temporal order.\n")
-        raise FileNotFoundError(f"Missing {txt_path}")
-
-    # This file is already preprocessed: each line is user's item sequence
-    # We return it in a special format that skips k-core filtering
-    interactions = []
-    with open(txt_path, "r") as f:
-        for user_id, line in enumerate(f, 1):
-            items = line.strip().split()
-            for t, item_id in enumerate(items):
-                interactions.append((str(user_id), item_id, t))
-    return interactions
-
-
 # ---------------------------------------------------------------------------
 # k-core filtering
 # (Kang & McAuley, ICDM 2018 - arxiv:1808.09781, Section IV-A)
-# This is the methodological constant that makes numbers comparable
-# across the entire SASRec paper lineage.
+# SASRec and BERT4Rec use 5-core filtering on ML-1M; we follow them so our ML-1M numbers
+# compare with that line of papers.
 # ---------------------------------------------------------------------------
 
 
@@ -187,6 +159,9 @@ def kcore_filter(interactions: list, k: int = 5):
 
 
 class DatasetSplit(NamedTuple):
+    """A leave-one-out split. Users and items are numbered from 1 (item 0 is padding), and each
+    *_ts dict holds the Unix timestamps that match its item lists."""
+
     user_train: Dict[int, List[int]]
     user_train_ts: Dict[int, List[int]]
     user_valid: Dict[int, List[int]]
@@ -208,12 +183,10 @@ def reindex_and_split(interactions: list) -> DatasetSplit:
       - second-to-last   -> valid
       - rest              -> train
 
-    Returns:
-      user_train: dict[int, list[int]]  - user -> list of item ids
-      user_valid: dict[int, list[int]]  - user -> [item_id] or []
-      user_test:  dict[int, list[int]]  - user -> [item_id] or []
-      num_users:  int
-      num_items:  int
+    Returns a DatasetSplit: per-user train, valid and test item lists with their timestamps,
+    num_users, num_items, and item_map (raw item ID -> new ID). valid and test hold one item
+    each, or are empty for a user with fewer than 3 interactions. The training scripts assume
+    every user has at least 3, which holds for ML-1M and ML-20M.
     """
     # sort each user's history from oldest to newest. Python's sort is stable, so
     # interactions with the same timestamp keep their file order (see "ml-20m" below).
@@ -369,24 +342,6 @@ def write_metadata(name: str, dataset: DatasetSplit, num_interactions: int, kcor
     print(f"  Wrote metadata to {metadata_path}")
 
 
-def load_split(data_dir: str):
-    """Load a preprocessed split from disk. Used by train_v*.py scripts."""
-    split_path = os.path.join(data_dir, "split.json")
-    with open(split_path, "r") as f:
-        split = json.load(f)
-
-    user_train = {int(k): v for k, v in split["user_train"].items()}
-    user_valid = {int(k): v for k, v in split["user_valid"].items()}
-    user_test = {int(k): v for k, v in split["user_test"].items()}
-    num_users = split["num_users"]
-    num_items = split["num_items"]
-
-    # item_id_map: reindexed_id (int) -> raw_item_id (str)
-    item_id_map = {int(k): v for k, v in split.get("item_id_map", {}).items()}
-
-    return user_train, user_valid, user_test, num_users, num_items, item_id_map
-
-
 # ---------------------------------------------------------------------------
 # Item titles (optional, for human-readable predictions)
 # ---------------------------------------------------------------------------
@@ -419,46 +374,16 @@ def write_item_titles_ml20m(data_dir: str, out_dir: str):
         return
 
     titles = {}
-    with open(movies_file, "r", encoding="utf-8") as f:
-        next(f)  # skip header
-        for line in f:
-            # format: movieId,title,genres (title may contain commas, but is not quoted consistently)
-            # safe approach: split on first and last comma
-            parts = line.strip().split(",")
-            movie_id = parts[0]
-            # title is everything between first and last comma
-            title = ",".join(parts[1:-1])
+    with open(movies_file, "r", encoding="utf-8", newline="") as f:
+        reader = csv.reader(f)  # movieId,title,genres; titles with commas are quoted
+        next(reader)  # skip header
+        for movie_id, title, _ in reader:
             titles[movie_id] = title
 
     titles_path = os.path.join(out_dir, "titles.json")
     with open(titles_path, "w") as f:
         json.dump(titles, f)
     print(f"  Wrote {len(titles)} item titles to {titles_path}")
-
-
-def load_item_titles(data_dir: str):
-    """Load item titles from disk. Returns dict: reindexed_id -> title string, or empty dict."""
-    # first load the ID mapping (reindexed -> raw)
-    split_path = os.path.join(data_dir, "split.json")
-    titles_path = os.path.join(data_dir, "titles.json")
-
-    if not os.path.exists(titles_path):
-        return {}
-
-    with open(split_path, "r") as f:
-        split = json.load(f)
-    with open(titles_path, "r") as f:
-        raw_titles = json.load(f)
-
-    item_id_map = split.get("item_id_map", {})
-
-    # compose: reindexed_id -> raw_id -> title
-    titles = {}
-    for reindexed_id_str, raw_id in item_id_map.items():
-        if raw_id in raw_titles:
-            titles[int(reindexed_id_str)] = raw_titles[raw_id]
-
-    return titles
 
 
 # ---------------------------------------------------------------------------
@@ -473,18 +398,11 @@ DATASETS = {
         # Expected stats after this repo's preprocessing:
         #   Users: 6,040  Items: 3,416  Avg actions/user: 165.5
     },
-    "beauty": {
-        "loader": load_beauty_raw,
-        "kcore": False,  # already preprocessed
-        "titles_writer": None,
-        # Expected stats (CL4SRec, 2010.14395):
-        #   Users: 22,363  Items: 12,101  Avg actions/user: 8.8
-    },
     # MovieLens-20M on the HSTU / eSASRec protocol (Zhai et al. 2024, Tikhonovich et al. 2025)
     # - no k-core filtering. GroupLens already guarantees >= 20 ratings per user, and items
     #   are not filtered, so the long tail stays in the catalog. Item 5-core filtering
-    #   (used in nanoSASRec <= v0.2.1) drops ~8.4k items, makes ranking easier, and breaks
-    #   comparability with published ML-20M numbers.
+    #   would drop ~8.4k items, make ranking easier, and break comparability with published
+    #   ML-20M numbers.
     # - ties on timestamp keep their ratings.csv order (stable sort in reindex_and_split).
     #   This is the same tie-break eSASRec uses (pandas rank(method="first")). eSASRec found that
     #   the HSTU and FuXi-α preprocessing reorders tied interactions, which changes ~25% of the
@@ -556,7 +474,7 @@ def main():
         titles_writer(args.data_dir, out_dir)
 
     print(f"\n{'=' * 60}")
-    print("  Done! Run train v1 through v10 to start training.")
+    print("  Done! Run any train_v*.py script, or the v5 and v10 sweeps, to start training.")
     print(f"{'=' * 60}\n")
 
 

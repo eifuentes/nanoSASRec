@@ -1,0 +1,154 @@
+"""
+bias.py - relative attention bias for nanoSASRec v7+ (SASRec in v7, HSTU in v8+)
+
+Instead of telling the model which slot an item sits in, a relative bias adds a learned number
+to each attention score based on how far apart the query and key items are: in steps
+(position) and in seconds (time). Both use HSTU's layouts (Zhai et al. 2024), and each can be
+turned off with "none" (a dataset without timestamps has no time bias):
+
+    position ("--rel-pos-bias")
+        per-distance  one learned value per distance, 0 to max_seq_len - 2
+    time ("--rel-time-bias")
+        log128        129 log-spaced buckets, each about 1.35x wider than the one before, with
+                      no practical cap
+
+T5 (Raffel et al. 2020) buckets distances instead: 16 exact, then 16 log-spaced. nanoSASRec
+tried that layout for both biases and it tied with these (CURRICULUM v7).
+
+By default the time gap is measured from the query's own item: ts[i] - ts[j]. HSTU measures
+it from the item being predicted, ts[i + 1] - ts[j], which stands in for the time of the request but
+at test time reads the test item's own timestamp. v7 and v9 offer it as an option
+("--time-bias-from next", CURRICULUM v7), off by default.
+
+References:
+    - Raffel et al., 2020 (arxiv: 1910.10683) - T5 relative position bias (bucketed distances)
+    - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU relative attention bias (position + time)
+"""
+
+from typing import Literal, Optional, get_args
+
+import torch
+import torch.nn as nn
+
+# the bias layouts, as type hints; the tuples (for argparse choices) come from the same lists
+PositionBias = Literal["none", "per-distance"]
+TimeBias = Literal["none", "log128"]
+POSITION_BIASES = get_args(PositionBias)
+TIME_BIASES = get_args(TimeBias)
+
+# log128: bucket = floor(ln(gap) / 0.301), so each bucket is e**0.301 ≈ 1.35x wider than the one
+# before. 0.301 and 128 are HSTU's values. On ML-20M about 66 buckets get used.
+NUM_LOG_TIME_BUCKETS = 128
+LOG_TIME_BUCKET_WIDTH = 0.301
+
+
+def bucket_log_time(relative_timestamps: torch.Tensor, num_buckets: int = NUM_LOG_TIME_BUCKETS) -> torch.Tensor:
+    """Convert time gaps (seconds) to log128 bucket indices: floor(ln(gap) / 0.301).
+
+    Gaps of 0 and 1 second share bucket 0. 1 minute is bucket 13, 1 hour 27, 1 day 37,
+    30 days 49, 1 year 57 and 20 years 67, so long gaps stay apart instead of sharing
+    one capped bucket. Indices are clamped to num_buckets, so the table has num_buckets + 1 rows.
+    """
+    # clamp(min=1) maps 0 s and negative (future, masked anyway) gaps to bucket 0, avoiding log(0)
+    buckets = torch.log(relative_timestamps.clamp(min=1).float()) / LOG_TIME_BUCKET_WIDTH
+    return buckets.long().clamp(min=0, max=num_buckets)
+
+
+def bucket_time(relative_timestamps: torch.Tensor, time_bias: TimeBias) -> torch.Tensor:
+    """Bucket time gaps with the chosen layout. Models call this once and share it across blocks."""
+    if time_bias == "log128":
+        return bucket_log_time(relative_timestamps)
+    raise ValueError(f"no time buckets for time_bias={time_bias!r}")
+
+
+def time_gaps(timestamps: torch.Tensor, query_timestamps: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """Pairwise time gaps in seconds, from each query position i back to each key item j.
+
+    By default the query's time is its own item's: ts[i] - ts[j]. Pass query_timestamps to measure
+    from another time instead. With the timestamp of the item each position predicts, this is
+    HSTU's ts[i + 1] - ts[j] ("--time-bias-from next"): at serving time, the time of the request.
+
+    Unlike positional distances (the same for every user), time gaps are per user,
+    so the shape is (batch_size, seq_len, seq_len), not (seq_len, seq_len).
+    """
+    query = timestamps if query_timestamps is None else query_timestamps
+    return query.unsqueeze(2) - timestamps.unsqueeze(1)
+
+
+class RelativeAttentionBias(nn.Module):
+    """Learned relative position and/or time bias, added to the attention scores.
+
+    Args:
+        max_seq_len: the training max_len; the model reads max_seq_len - 1 positions
+        num_heads: attention heads in the model
+        position_bias: "per-distance" or "none"
+        time_bias: "log128" or "none"
+        per_head: True learns a separate value for every head, as v7 (SASRec) does. False learns
+            one value shared by all heads, as HSTU (v8+) does.
+    """
+
+    def __init__(
+        self,
+        max_seq_len: int,
+        num_heads: int,
+        position_bias: PositionBias = "per-distance",
+        time_bias: TimeBias = "log128",
+        per_head: bool = True,
+    ):
+
+        super().__init__()
+
+        if position_bias not in POSITION_BIASES:
+            raise ValueError(f"position_bias must be one of {POSITION_BIASES}, got {position_bias!r}")
+        if time_bias not in TIME_BIASES:
+            raise ValueError(f"time_bias must be one of {TIME_BIASES}, got {time_bias!r}")
+        self.position_bias = position_bias
+        self.time_bias = time_bias
+        # one column per head, or a single column broadcast over every head
+        bias_dim = num_heads if per_head else 1
+
+        # models see max_seq_len - 1 positions (the shifted input/target split drops one),
+        # so the farthest a key can be from its query is max_seq_len - 2 steps
+        max_distance = max_seq_len - 2
+        if position_bias == "per-distance":
+            # one row per distance 0..max_distance. Distances are clamped to max_distance, so the
+            # last row also covers "this far back or further" if a longer sequence ever shows up.
+            self.position_table = nn.Embedding(num_embeddings=max_distance + 1, embedding_dim=bias_dim)
+        if time_bias == "log128":
+            # learns how time gaps between interactions affect attention. Items consumed minutes
+            # apart (same session) get a different bias than items months apart (behavior drift).
+            self.time_table = nn.Embedding(num_embeddings=NUM_LOG_TIME_BUCKETS + 1, embedding_dim=bias_dim)
+
+        if position_bias != "none":
+            # Look up the distance between every query and key position once, here, rather than
+            # in every forward pass. Distance i - j counts how many steps back key j is from query i.
+            # persistent=False keeps it out of saved checkpoints, since it can always be rebuilt.
+            positions = torch.arange(max_seq_len - 1)
+            distances = positions.unsqueeze(1) - positions.unsqueeze(0)  # (max_seq_len - 1, max_seq_len - 1)
+            # negative distances are future keys, masked anyway; clamp them to row 0
+            buckets = distances.clamp(min=0, max=max_distance)
+            self.register_buffer("position_buckets", buckets, persistent=False)
+
+    def forward(self, seq_len: int, time_buckets: Optional[torch.Tensor] = None) -> Optional[torch.Tensor]:
+        """Bias for every (query, key) pair.
+
+        Args:
+            seq_len: number of positions in the batch
+            time_buckets: (batch_size, seq_len, seq_len) bucketed time gaps from bucket_time(), or None
+
+        Returns:
+            (1 or batch_size, num_heads or 1, seq_len, seq_len), broadcastable to the attention
+            scores, or None when both biases are off
+        """
+        bias = None
+        if self.position_bias != "none":
+            # every (query, key) distance was computed once in __init__, so just slice
+            buckets = self.position_buckets[:seq_len, :seq_len]  # (seq_len, seq_len)
+            # (seq_len, seq_len, bias_dim) -> (1, bias_dim, seq_len, seq_len) to broadcast over the batch
+            bias = self.position_table(buckets).permute(2, 0, 1).unsqueeze(0)
+        if self.time_bias != "none" and time_buckets is not None:
+            # (batch_size, seq_len, seq_len, bias_dim) -> (batch_size, bias_dim, seq_len, seq_len)
+            # NOTE: one bias per user, because each user has different timestamps
+            time = self.time_table(time_buckets).permute(0, 3, 1, 2)
+            bias = time if bias is None else bias + time  # broadcast: (1,h,s,s) + (b,h,s,s)
+        return bias

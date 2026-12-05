@@ -7,7 +7,9 @@ The gate implemented so far is ReZero: one learned scalar per sublayer that star
 so each block starts as identity and the model learns how much each block should
 contribute to the residual stream. --residual-gate picks the gate (CURRICULUM v6).
 
-v6 is the first version to import the shared sasrec/ package; v1-v4 are single files.
+v6 is the first version to import the shared sasrec/ package; v1-v4 are single files. Two other
+things change from v5: CUDA matrix multiplies run in TF32 (--no-tf32 turns it off), and only the
+pre-LN block wiring is kept.
 
 Run: `uv run python train_v6.py --device cuda`
 
@@ -26,7 +28,7 @@ from datetime import datetime, timezone
 import torch
 from torch.optim import Adam
 
-from sasrec import checkpoint, get_git_sha, set_seed
+from sasrec import checkpoint, get_git_sha, set_seed, set_tf32
 from sasrec.dataset import load_data, load_item_titles, sample_batch
 from sasrec.evaluate import demo, evaluate
 from sasrec.model import SASRec
@@ -60,12 +62,18 @@ def main():
         "in v5. rezero: one learned scalar per sublayer, starting at 0. ligr: not implemented yet (issue #42)",
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
-    parser.add_argument("--epochs", type=int, default=50, help="Number of epochs for training")
-    parser.add_argument("--num-negatives", type=int, default=512, help="Number of negatives to sample for training")
+    parser.add_argument("--epochs", type=int, default=100, help="Number of epochs for training")
+    parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=10, help="Evaluate every N epochs")
     parser.add_argument("--device", type=str, default="cpu", help="Device to run computation")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
+    parser.add_argument(
+        "--tf32",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use TF32 matrix multiplies on CUDA, as HSTU's ML-20M setup does (DETAILS.md)",
+    )
     parser.add_argument(
         "--checkpoint-dir", type=str, default="checkpoints", help="Root directory for resumable checkpoints"
     )
@@ -82,6 +90,7 @@ def main():
 
     # set seed across python, numpy, and torch
     set_seed(args.seed)
+    set_tf32(args.tf32)
 
     # Determine device
     device = torch.device(args.device)
@@ -120,8 +129,8 @@ def main():
 
     # Resume from this run's latest checkpoint, if there is one (e.g. after Modal preempts the container).
     # Same arguments -> same run directory, so re-running the same command continues where it left off.
-    run_checkpoint_dir = checkpoint.run_dir(args.checkpoint_dir, parser.prog, args)
-    start_epoch = checkpoint.resume(run_checkpoint_dir, model, optimizer)
+    run_checkpoint_dir = checkpoint.run_dir(args.checkpoint_dir, parser, args)
+    start_epoch = checkpoint.resume(run_checkpoint_dir, model, optimizer, args)
 
     # Training loop
     for epoch in range(start_epoch, args.epochs):
@@ -166,10 +175,9 @@ def main():
 
             # Calculate Sampled Softmax Loss (SSML)
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
-            # NOTE: the version used below is numerically unstable solution
-            # if any negative scores are large (say > 80), exp(80) overflows float32.
-            # This won't happen in early training but could in later epochs
-            # as the model becomes more confident
+            # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
+            # about 88, and inf / inf gives NaN. It is kept here so v6 changes only the residual gate;
+            # v7 moves to the stable logsumexp form in sasrec/loss.py.
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(

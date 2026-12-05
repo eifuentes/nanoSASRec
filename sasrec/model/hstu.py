@@ -1,180 +1,186 @@
 """
-hstu.py - Hierarchical Sequential Transduction Unit for nanoSASRec v9+
+hstu.py - Hierarchical Sequential Transduction Unit for nanoSASRec v8+
 
-HSTU architecture (Zhai et al., ICML 2024) with φ1 SwishLayerNorm
-pre-activation on combined UVQK projections.
+The HSTU layer (Zhai et al. 2024), as used for the paper's ML-20M numbers:
 
-Core architecture:
-    - Combined UVQK projection with SwishLayerNorm pre-activation (φ1)
-    - SiLU activation replaces softmax (unnormalized, intensity-aware attention)
-    - LayerNorm after aggregation (stabilizes unscaled SiLU output)
-    - U(X) pointwise gating replaces FFN (multiplicative combination of
-      attended context with raw input signal, structurally similar to SwiGLU)
+    normed = LayerNorm(x)                             no learned scale or shift
+    U, V, Q, K = split(SiLU(normed @ W_uvqk))         φ1 = SiLU
+    A = SiLU(Q K^T + bias) / n                        pointwise attention, no softmax
+    y = Linear(Dropout(U * LayerNorm(A V))) + x       U(X) gates the attention output
+
+Compared with SASRec's block:
+    - SiLU replaces softmax, so attention weights don't have to sum to 1
+    - a LayerNorm after attention keeps the unnormalized output in range
+    - the U gate replaces the feed-forward network. U is computed from the block's input,
+      the same kind of gate as LiGR's (CURRICULUM v6), so there is no ReZero by default
+    - the input is item_embedding * sqrt(d) plus learned absolute positions, and the
+      relative bias (bias.py) is learned per layer and shared across heads
+
+The differences from nanoSASRec's earlier HSTU that mattered are arguments, so each can be
+switched back on its own (CURRICULUM v8 also lists the ones that didn't). The defaults are HSTU's, except two choices nanoSASRec keeps:
+the time bias measures from the query's own item, not the item being predicted (bias.py), and
+the model ends in a LayerNorm until v9 replaces it with L2 normalization.
 
 References:
     - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU architecture
     - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers
-    - Raffel et al., 2020 (arxiv: 1910.10683) - T5 relative position bias
     - Bachlechner et al., 2020 (arxiv: 2003.04887) - ReZero residual scaling
 """
+
+import math
+from typing import Literal, Optional
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .sasrec import NUM_BIAS_BUCKETS, bucket_relative_positions, bucket_temporal_distances, init_weights
+from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
+from .sasrec import init_weights
+
+# HSTU's init: std 0.02 for the item embeddings, the UVQK projection and the relative bias
+HSTU_INIT_STD = 0.02
+# HSTU's LayerNorm epsilon
+HSTU_NORM_EPS = 1e-6
 
 
-class SelfAttention(nn.Module):
-    def __init__(self, embedding_dim: int, dropout_rate: float, num_heads: int = 1):
+class HSTULayer(nn.Module):
+    """One HSTU layer: pointwise SiLU attention whose output is gated by U(X).
+
+    Takes the place of a whole Transformer block, attention and feed-forward network together.
+    The arguments past relative_bias switch single details back to nanoSASRec's earlier HSTU,
+    for the ablations in CURRICULUM v8; their defaults are HSTU's.
+    """
+
+    def __init__(
+        self,
+        embedding_dim: int,
+        num_heads: int,
+        dropout_rate: float,
+        max_seq_len: int,
+        relative_bias: Optional[RelativeAttentionBias] = None,
+        input_norm: bool = True,
+        residual_gate: Literal["none", "rezero"] = "none",
+        norm_affine: bool = False,
+        phi1: Literal["silu", "swish-layernorm"] = "silu",
+    ):
 
         super().__init__()
 
         # hyper-parameters
         self.num_heads = num_heads
+        self.residual_gate = residual_gate
+        self.phi1 = phi1
 
-        # setup the attention (Query, Key, Value) and gating (U) projections and norm in one
+        # LayerNorm on the block's input, so the projections never read the raw residual stream
+        # (the wiring that breaks SASRec in v5). HSTU's has no learned scale or shift.
+        # input_norm=False projects the raw stream, as nanoSASRec v0.3's HSTU did.
+        self.input_norm = (
+            nn.LayerNorm(embedding_dim, eps=HSTU_NORM_EPS, elementwise_affine=norm_affine)
+            if input_norm
+            else nn.Identity()
+        )
+        # one projection for the gate (U), value (V), query (Q) and key (K), split apart after φ1
         self.uvqk_proj = nn.Linear(in_features=embedding_dim, out_features=4 * embedding_dim, bias=False)
-        self.uvqk_norm = nn.LayerNorm(normalized_shape=4 * embedding_dim)
+        if phi1 == "swish-layernorm":
+            # nanoSASRec v0.3's φ1: h * sigmoid(LayerNorm(h)) over all four projections together
+            self.uvqk_norm = nn.LayerNorm(4 * embedding_dim)
+        # this layer's own relative bias, shared by its heads, as in HSTU (None for no bias)
+        self.relative_bias = relative_bias
+        # LayerNorm on the attention output: SiLU attention isn't normalized like softmax
+        self.attn_norm = nn.LayerNorm(embedding_dim, eps=HSTU_NORM_EPS, elementwise_affine=norm_affine)
+        self.dropout = nn.Dropout(p=dropout_rate)
+        # output projection, with a bias as in HSTU
+        self.out_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=True)
+        if residual_gate == "rezero":
+            # one learnable scalar on the residual branch, starting at 0 (ReZero, v6)
+            self.residual_scalar = nn.Parameter(torch.zeros(1))
 
-        # setup attention dropout & layer normalization
-        self.attn_norm = nn.LayerNorm(normalized_shape=embedding_dim)
-        self.attn_dropout = nn.Dropout(p=dropout_rate)
-
-        # setup the output final projection on its own
-        self.out_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
-
-    def forward(self, x: torch.Tensor, mask: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
-        """SiLU Dot-Product Self-Attention with φ1 SwishLayerNorm pre-activation.
+    def forward(
+        self,
+        x: torch.Tensor,
+        mask: torch.Tensor,
+        time_buckets: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """One HSTU layer.
 
         Args:
-            x (torch.Tensor): input tensor of size(batch_size, seq_len, embedding_dim)
-            mask (torch.Tensor): mask to preserve causal nature of attention scores of size(seq_len, seq_len)
-            bias (torch.Tensor): attention bias of size(1, num_heads, seq_len, seq_len)
+            x: (batch_size, seq_len, embedding_dim) residual stream
+            mask: (batch_size, 1, seq_len, seq_len) True where a query may not attend to a key
+                (a future position, or padding)
+            time_buckets: (batch_size, seq_len, seq_len) bucketed time gaps, for the time bias
 
         Returns:
-            torch.Tensor: attended input tensor of size(batch_size, seq_len, embedding_dim)
+            (batch_size, seq_len, embedding_dim)
         """
-        # input tensor x is of shape (batch_size, seq_len, embedding_dim)
         batch_size, seq_len, embedding_dim = x.size()
-
-        # infer attention head dimensions from argument num_heads
-        # NOTE: should be cleanly divisible
         head_dim = embedding_dim // self.num_heads
 
-        # project query, key, value, and gate to calculate attention scores
-        # NOTE: single linear projection maps input to 4x embedding dim, then
-        # SwishLayerNorm adds nonlinearity before splitting into four roles
-        uvqk_combined = self.uvqk_proj(x)  # (dim → 4*dim) so shape(batch_size, seq_len, embedding_dim * 4)
-        # NOTE: φ1 pre-activation: SwishLayerNorm = x * sigmoid(LayerNorm(x))
-        # LayerNorm normalizes across all 4*dim dimensions jointly, so each
-        # projection's statistics depend on the others. sigmoid gates each
-        # dimension between 0 and 1, and multiplying by the original lets the
-        # model decide how much of each dimension to keep. This makes Q, K, V, U
-        # nonlinear functions of the input before they enter their respective roles.
-        uvqk_combined = torch.multiply(
-            uvqk_combined, torch.sigmoid(self.uvqk_norm(uvqk_combined))
-        )  # (batch_size, seq_len, embedding_dim * 4)
-        # unpack each projection from the combined SwishLayerNorm output
-        gate, value, query, key = uvqk_combined.chunk(4, dim=-1)  # each shape(batch_size, seq_len, embedding_dim)
+        # φ1: project the normalized input once into 4 * embedding_dim, then a nonlinearity,
+        # so Q, K, V and U are nonlinear functions of the input before they interact
+        uvqk = self.uvqk_proj(self.input_norm(x))  # (batch_size, seq_len, 4 * embedding_dim)
+        if self.phi1 == "silu":
+            uvqk = F.silu(uvqk)
+        else:
+            uvqk = uvqk * torch.sigmoid(self.uvqk_norm(uvqk))
+        # HSTU's order: gate, value, query, key
+        gate, value, query, key = uvqk.chunk(4, dim=-1)  # each (batch_size, seq_len, embedding_dim)
 
-        # query represents each position into "this is what I am looking for?"
-        # reshaped here for multi-head attention
-        query = query.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
-            1, 2
-        )  # (batch_size, num_heads, seq_len, head_dim)
+        # split heads: (batch_size, num_heads, seq_len, head_dim)
+        query = query.view(batch_size, seq_len, self.num_heads, head_dim).transpose(1, 2)
+        key = key.view(batch_size, seq_len, self.num_heads, head_dim).transpose(1, 2)
+        value = value.view(batch_size, seq_len, self.num_heads, head_dim).transpose(1, 2)
 
-        # key represents each position into "this is what I advertise about myself so queries can find me?"
-        # reshape here for multi-head attention and subsequent transpose for matmul with query later
-        key = key.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
-            1, 2
-        )  # (batch_size, num_heads, seq_len, head_dim)
-        key = key.transpose(-2, -1)  # (batch_size, num_heads, head_dim, seq_len)
+        # affinity between every query and key position. No 1/sqrt(head_dim): SiLU doesn't saturate
+        # the way softmax does, and the LayerNorm below rescales the output anyway
+        attn_scores = torch.matmul(query, key.transpose(-2, -1))  # (batch_size, num_heads, seq_len, seq_len)
+        # relative position and time bias
+        if self.relative_bias is not None:
+            attn_scores = attn_scores + self.relative_bias(seq_len, time_buckets)
 
-        # value represents each position into "this is the information I pass along when attended to?"
-        # reshape here for multi-head attention
-        value = value.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
-            1, 2
-        )  # (batch_size, num_heads, seq_len, head_dim)
+        # SiLU self-gates each score: strong positive scores pass through, weak or negative
+        # ones are pushed toward zero. Unlike softmax, the weights don't sum to 1, so the
+        # model can attend strongly to several items at once.
+        attn_weights = F.silu(attn_scores)
+        # HSTU divides by the sequence length n, a constant here (seq_len), to keep the sum of
+        # up to n weights in range. The LayerNorm after attention undoes a constant scale, and
+        # leaving it out made no difference (CURRICULUM v8)
+        attn_weights = attn_weights / seq_len
+        # zero out future and padding keys, so they add nothing to the weighted sum
+        attn_weights = attn_weights.masked_fill(mask, 0.0)
 
-        # matrix multiply aka dot product produces scores between each position and all others showing affinity
-        # this creates a square matrix where each position pair generates a score, the diagonal being with itself
-        # large values in each signed direction mean position pairs are compatible or incompatible
-        attn_scores = torch.matmul(query, key)  # (batch_size, num_heads, seq_len, seq_len)
+        # weighted combination of each position's value, then merge the heads back
+        attn = torch.matmul(attn_weights, value)  # (batch_size, num_heads, seq_len, head_dim)
+        attn = attn.transpose(1, 2).contiguous().view(batch_size, seq_len, embedding_dim)
 
-        # add relative position and/or temporal bias to attention scores.
-        # unlike absolute position embeddings (added to item embeddings before attention),
-        # this injects position information directly into the attention score matrix.
-        # this keeps content signal (Q·K similarity) separate from position signal,
-        # letting the model independently learn "how similar are these items" and
-        # "how far apart are they in the sequence."
-        # (Raffel et al. 2020 - T5, Zhai et al. 2024 - HSTU)
-        attn_scores = attn_scores + bias  # (batch_size, num_heads, seq_len, seq_len)
+        # U(X) gating: multiply the normalized attention output by the gate, feature by feature
+        y = gate * self.attn_norm(attn)  # (batch_size, seq_len, embedding_dim)
+        # HSTU: dropout on the gated output, before the output projection, and none on the
+        # attention weights
+        y = self.out_proj(self.dropout(y))
 
-        # apply boolean mask to protect causality
-        # aka each position not having scores associated with positions to the right of it
-        causal_mask = mask[:seq_len, :seq_len]
-        # masked_fill with 0.0 because silu(0) = 0 * sigmoid(0) = 0
-        # masked positions contribute nothing to the weighted sum downstream
-        attn_scores = attn_scores.masked_fill(causal_mask, 0.0)  # (batch_size, num_heads, seq_len, seq_len)
-
-        # SiLU self-gates each attention score: strong positive scores pass through
-        # and get amplified, weak/negative scores are suppressed toward zero.
-        # Unlike softmax, weights don't sum to 1, the model expresses intensity
-        # of attention, not just distribution of attention.
-        attn_weights = F.silu(attn_scores)  # (batch_size, num_heads, seq_len, seq_len)
-        # apply dropout to further regularize attention task
-        attn_weights = self.attn_dropout(attn_weights)  # (batch_size, num_heads, seq_len, seq_len)
-
-        # Given the attention weights, does a weighted combination of each positions "value" representation
-        attn_agg = torch.matmul(attn_weights, value)  # (batch_size, num_heads, seq_len, head_dim)
-        # Recombine heads by reshaping, making data layout contiguous first then condensing head_dim back to embedding_dim
-        attn_agg = (
-            attn_agg.transpose(1, 2).contiguous().view(batch_size, seq_len, embedding_dim)
-        )  # (batch_size, seq_len, embedding_dim)
-
-        # Normalize attention aggregation due to unscaled SiLU operation earlier to stabilize training
-        attn_normed = self.attn_norm(attn_agg)  # (batch_size, seq_len, embedding_dim)
-
-        # U(X) pointwise gating: multiply attended context with gate signal
-        # gate is already a nonlinear function of x (via SwishLayerNorm above)
-        attn_gated = torch.multiply(attn_normed, gate)  # (batch_size, seq_len, embedding_dim)
-
-        # project gated output to final embedding
-        return self.out_proj(attn_gated)  # (batch_size, seq_len, embedding_dim)
-
-
-class HSTULayer(nn.Module):
-    def __init__(
-        self,
-        dropout_rate: float,
-        embedding_dim: int,
-        num_heads: int = 1,
-    ):
-
-        super().__init__()
-
-        # scale residual ReZero parameters (Bachlechner et al. 2020)
-        # one learnable scalar per residual connection
-        self.residual_scalar_attn = nn.Parameter(torch.zeros(1))
-        # attention module
-        self.attn = SelfAttention(embedding_dim=embedding_dim, dropout_rate=dropout_rate, num_heads=num_heads)
-        # dropout module
-        self.dropout_attn = nn.Dropout(p=dropout_rate)
-
-    def forward(self, x: torch.Tensor, mask: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
-        # forward attention (with relative position and/or temporal bias)
-        y = self.attn(x, mask=mask, bias=bias)
-        # apply attention dropout
-        y = self.dropout_attn(y)
-        # residual connection: add original input back so gradients
-        # can flow without having to go through attention
-        # scale the attention path so as not to overwhelm initial input
-        y = x + (self.residual_scalar_attn * y)
-        return y
+        # residual connection
+        if self.residual_gate == "rezero":
+            return x + self.residual_scalar * y
+        return x + y
 
 
 class HSTU(nn.Module):
+    """HSTU: scaled item embeddings plus forward absolute positions, through num_blocks HSTU layers.
+
+    Args:
+        num_items: catalog size; item IDs run 1..num_items and 0 is padding
+        max_seq_len: the training max_len; the model reads max_seq_len - 1 positions
+        dropout_rate: dropout on the embeddings and on each layer's gated output
+        embedding_dim: size of every item and position vector
+        num_blocks, num_heads: depth and number of attention heads
+        rel_pos_bias, rel_time_bias: the relative bias (bias.py), learned per layer and shared by
+            its heads; "none" turns either off
+        abs_pos_emb: add learned absolute position embeddings to the input
+        input_norm, init, residual_gate, norm_affine, phi1: single details that can be switched
+            back to nanoSASRec's earlier HSTU (train_v8.py flags, CURRICULUM v8)
+        final_norm: end in a LayerNorm (v8). v9 turns it off and L2-normalizes in the loss instead.
+    """
+
     def __init__(
         self,
         num_items: int,
@@ -183,99 +189,141 @@ class HSTU(nn.Module):
         embedding_dim: int,
         num_blocks: int = 2,
         num_heads: int = 1,
-        num_relative_bias_buckets: int = NUM_BIAS_BUCKETS,
+        rel_pos_bias: PositionBias = "per-distance",
+        rel_time_bias: TimeBias = "log128",
+        abs_pos_emb: bool = True,
+        input_norm: bool = True,
+        init: Literal["hstu", "sasrec"] = "hstu",
+        residual_gate: Literal["none", "rezero"] = "none",
+        norm_affine: bool = False,
+        phi1: Literal["silu", "swish-layernorm"] = "silu",
+        final_norm: bool = True,
     ):
 
         super().__init__()
 
         # hyper-parameters
-        self.num_relative_bias_buckets = num_relative_bias_buckets
+        self.embedding_dim = embedding_dim
+        self.rel_time_bias = rel_time_bias
+        self.abs_pos_emb = abs_pos_emb
+        self.init_scheme = init
 
-        # setup item and position embeddings tables to convert integers to dense vectors
-        # +1 because item IDs are 1-indexed and index 0 is reserved for padding
+        # item embeddings: +1 because item IDs are 1-indexed and index 0 is reserved for padding
         self.item_embedding_table = nn.Embedding(
             num_embeddings=num_items + 1, embedding_dim=embedding_dim, padding_idx=0
         )
-        # setup bias embedding table by type
-        # relative position bias embedding table
-        self.position_bias_embedding_table = nn.Embedding(
-            num_embeddings=num_relative_bias_buckets, embedding_dim=num_heads
-        )
-        # relative temporal bias embedding table
-        # learns how time gaps between interactions affect attention.
-        # Items consumed minutes apart (same session) get different bias
-        # than items months apart (behavior drift).
-        self.temporal_bias_embedding_table = nn.Embedding(
-            num_embeddings=num_relative_bias_buckets, embedding_dim=num_heads
-        )
-        # dropout layer
+        # absolute position embeddings, counted forward from the oldest item the model reads
+        if abs_pos_emb:
+            self.position_embedding_table = nn.Embedding(num_embeddings=max_seq_len - 1, embedding_dim=embedding_dim)
         self.dropout_embedding = nn.Dropout(p=dropout_rate)
-        # final norm layer
-        self.final_norm = nn.LayerNorm(embedding_dim)
-        # Build attention blocks
+
+        # relative bias: every layer learns its own, shared by its heads, as in HSTU
+        def make_bias() -> Optional[RelativeAttentionBias]:
+            if rel_pos_bias == "none" and rel_time_bias == "none":
+                return None
+            return RelativeAttentionBias(
+                max_seq_len=max_seq_len,
+                num_heads=num_heads,
+                position_bias=rel_pos_bias,
+                time_bias=rel_time_bias,
+                per_head=False,
+            )
+
         self.hstu_layers = nn.ModuleList(
             [
                 HSTULayer(
-                    dropout_rate=dropout_rate,
                     embedding_dim=embedding_dim,
                     num_heads=num_heads,
+                    dropout_rate=dropout_rate,
+                    max_seq_len=max_seq_len,
+                    relative_bias=make_bias(),
+                    input_norm=input_norm,
+                    residual_gate=residual_gate,
+                    norm_affine=norm_affine,
+                    phi1=phi1,
                 )
                 for _ in range(num_blocks)
             ]
         )
-        # Apply truncated normal weight initialization
-        self.apply(lambda m: init_weights(m, embedding_dim))
-        # create boolean mask to protect causality in forward pass
-        # aka each position not having scores associated with positions to the right of it
-        # NOTE: do not need to add other 2 dimensions to `ones` creation due to broadcasting in masked_fill later
+        # final LayerNorm, as SASRec has. HSTU has none: it L2-normalizes the output
+        # instead, which v9 adopts (final_norm=False).
+        self.final_norm = nn.LayerNorm(embedding_dim) if final_norm else nn.Identity()
+
+        self._init_weights()
+        # causal mask: each position may only attend to itself and the positions before it
         mask = torch.triu(torch.ones((max_seq_len - 1, max_seq_len - 1)), diagonal=1).bool()
         self.register_buffer("causal_mask", mask)
-        # Bucket the distance between every query and key position once, here, rather than
-        # in every forward pass. Distance i - j counts how many steps back key j is from query i.
-        # persistent=False keeps it out of saved checkpoints, since it can always be rebuilt.
-        positions = torch.arange(max_seq_len - 1)
-        distances = positions.unsqueeze(1) - positions.unsqueeze(0)  # (max_seq_len - 1, max_seq_len - 1)
-        # the farthest a key can be from its query is max_seq_len - 2 steps
-        buckets = bucket_relative_positions(distances, max_seq_len - 2, num_relative_bias_buckets)
-        self.register_buffer("position_buckets", buckets, persistent=False)
 
-    def forward(self, x: torch.Tensor, timestamps: torch.Tensor) -> torch.Tensor:
+    def _init_weights(self):
+        if self.init_scheme == "sasrec":
+            # nanoSASRec v0.3: truncated normal with std 1/sqrt(d) everywhere (v4), no input scaling
+            self.apply(lambda m: init_weights(m, self.embedding_dim))
+            return
+        # HSTU's init (the module defaults cover the LayerNorms and the output projection's bias)
+        # item embeddings: truncated normal, std 0.02, cut at 2 std
+        nn.init.trunc_normal_(
+            self.item_embedding_table.weight, std=HSTU_INIT_STD, a=-2 * HSTU_INIT_STD, b=2 * HSTU_INIT_STD
+        )
+        self.item_embedding_table.weight.data[0].zero_()  # padding
+        if self.abs_pos_emb:
+            # HSTU re-initializes the input's position embeddings with Xavier normal
+            nn.init.xavier_normal_(self.position_embedding_table.weight)
+        for module in self.modules():
+            if isinstance(module, HSTULayer):
+                nn.init.normal_(module.uvqk_proj.weight, std=HSTU_INIT_STD)
+                nn.init.xavier_uniform_(module.out_proj.weight)
+            elif isinstance(module, RelativeAttentionBias):
+                for table in module.children():
+                    nn.init.normal_(table.weight, std=HSTU_INIT_STD)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        timestamps: Optional[torch.Tensor] = None,
+        query_timestamps: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Run the model on a batch of item sequences.
+
+        Args:
+            x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0
+            timestamps: (batch_size, seq_len) their timestamps in seconds, for the time bias
+            query_timestamps: (batch_size, seq_len) the time each position's time gaps are measured
+                from, or None for its own item's timestamp (bias.py, time_gaps)
+
+        Returns:
+            (batch_size, seq_len, embedding_dim): at each position, the model's guess at the next
+            item's embedding
+        """
         batch_size, seq_len = x.size()
+        # True for real items, False for padding (sequences are padded on the left)
+        valid = x != 0  # (batch_size, seq_len)
 
-        # calculate relative position biases to use later
-        # every (query, key) distance was bucketed once in __init__, so just slice
-        relative_position_buckets = self.position_buckets[:seq_len, :seq_len]  # (seq_len, seq_len)
-        position_biases = self.position_bias_embedding_table(
-            relative_position_buckets
-        )  # (seq_len, seq_len, num_heads)
-        # required permutation so attention scores are compatible
-        # permute from (seq_len, seq_len, num_heads) to (1, num_heads, seq_len, seq_len)
-        # to broadcast with attn_scores shape (batch_size, num_heads, seq_len, seq_len)
-        position_biases = position_biases.permute(2, 0, 1).unsqueeze(0)  # (1, num_heads, seq_len, seq_len)
-
-        # adds temporal timestamp biases to position biases in similar fashion
-        # Compute pairwise time differences between all positions in the sequence.
-        # Unlike positional distances (same for all users), temporal distances are
-        # per-user since each user has different interaction timestamps.
-        # Shape is (batch_size, seq, seq) not (seq, seq), each user gets unique biases.
-        time_deltas = timestamps.unsqueeze(2) - timestamps.unsqueeze(1)  # (batch_size, seq_len, seq_len)
-        time_buckets = bucket_temporal_distances(time_deltas, num_buckets=self.num_relative_bias_buckets)
-        temporal_biases = self.temporal_bias_embedding_table(time_buckets)
-        # NOTE: temporal bias is (batch_size, num_heads, seq_len, seq_len)
-        # not (1, num_heads, seq_len, seq_len) because each user has different timestamps.
-        temporal_biases = temporal_biases.permute(0, 3, 1, 2)  # (batch_size, num_heads, seq_len, seq_len)
-
-        # combine position and temporal biases into all attention modules
-        biases = position_biases + temporal_biases  # broadcast: (1,h,s,s) + (b,h,s,s)
-
-        # input is simply the item embeddings
         # convert item IDs to dense vectors
-        x = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
-        # apply dropout
-        x = self.dropout_embedding(x)  # (batch_size, seq_len, embedding_dim)
-        # process through entire module list of attention blocks with computed biases and pre-computed causal mask
-        for hstu_layer in self.hstu_layers:
-            x = hstu_layer(x, mask=self.causal_mask, bias=biases)  # (batch_size, seq_len, embedding_dim)
+        h = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
+        if self.init_scheme == "hstu":
+            # HSTU scales the item embeddings by sqrt(d): with std 0.02 and d = 256 they enter
+            # the residual stream at about 0.32 per feature, large next to each layer's first outputs
+            h = h * math.sqrt(self.embedding_dim)
+        if self.abs_pos_emb:
+            # forward positions: 0 is the oldest item the model reads. HSTU's sequences are padded
+            # on the right, so counting from the first real item gives the same positions.
+            positions = (valid.cumsum(dim=1) - 1).clamp(min=0)  # (batch_size, seq_len)
+            h = h + self.position_embedding_table(positions)
+        h = self.dropout_embedding(h)
+        # padding stays exactly zero going in
+        h = h * valid.unsqueeze(-1)
 
-        # final layer normalization since attention ends in residual add
-        return self.final_norm(x)  # (batch_size, seq_len, embedding_dim)
+        # a query may not attend to future keys or to padding: (batch_size, 1, seq_len, seq_len)
+        mask = self.causal_mask[:seq_len, :seq_len].unsqueeze(0) | ~valid[:, None, :]
+        mask = mask.unsqueeze(1)
+
+        # bucket the time gaps once, shared by every layer's bias
+        time_buckets = None
+        if self.rel_time_bias != "none" and timestamps is not None:
+            time_buckets = bucket_time(
+                time_gaps(timestamps, query_timestamps), self.rel_time_bias
+            )  # (batch_size, seq_len, seq_len)
+
+        for hstu_layer in self.hstu_layers:
+            h = hstu_layer(h, mask=mask, time_buckets=time_buckets)
+        return self.final_norm(h)  # (batch_size, seq_len, embedding_dim)

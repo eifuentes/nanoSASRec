@@ -1,4 +1,15 @@
-"""evaluate.py - evaluation and demo utilities for nanoSASRec v6+ (train_v4.py has its own copy)"""
+"""
+evaluate.py - evaluation and demo utilities for nanoSASRec v6+ (train_v4.py has its own copy)
+
+The model reads a user's history and outputs one embedding at the last position. Every item in
+the catalog is scored by a dot product with that embedding, items the user has already seen are
+removed, and we check where the held-out item lands:
+
+    HR@K    1 if the held-out item is in the top K, else 0
+    NDCG@K  1 / log2(rank + 2) if it is in the top K (rank 0 is the top), else 0
+
+Both are averaged over all users. CURRICULUM.md ("Reading the Metrics") explains them in full.
+"""
 
 import math
 from typing import Dict, List, Optional, Tuple, Union
@@ -15,11 +26,9 @@ def _score_full_catalog(
     seen: set,
     device: torch.device,
 ) -> torch.Tensor:
-    """Score a single user's prediction against all items in the catalog.
+    """Score one user's prediction against every item in the catalog (used by demo()).
 
-    Pure scoring logic: matmul + seen masking. Any embedding normalization
-    (e.g., L2 norm for cosine similarity) should be applied by the caller
-    before passing tensors here.
+    Only the dot products and the seen-item mask: any L2 normalization is the caller's job.
 
     Args:
         pred: (embedding_dim,) the user's predicted embedding
@@ -52,6 +61,8 @@ def evaluate(
     user_train_ts: Optional[Dict[int, List[int]]] = None,
     user_valid_ts: Optional[Dict[int, List[int]]] = None,
     l2_norm: bool = False,
+    user_test_ts: Optional[Dict[int, List[int]]] = None,
+    time_bias_from: str = "own",
 ) -> Tuple[float, float]:
     """Full-catalog HR@K and NDCG@K on the validation or test split.
 
@@ -63,13 +74,34 @@ def evaluate(
     from 100 sampled negatives are inflated and can change which model looks better
     (Krichene & Rendle, KDD 2020). Validation and test numbers are therefore on the
     same scale.
+
+    Args:
+        model: a SASRec or HSTU model, in eval mode
+        user_train, user_valid, user_test: the split from load_data()
+        num_users, num_items: as returned by load_data()
+        max_len: the training max_len; the model reads the last max_len - 1 items
+        device: where to run the model
+        mode: "valid" or "test"
+        topk: K in HR@K and NDCG@K
+        eval_batch_size: users scored per forward pass
+        user_train_ts, user_valid_ts, user_test_ts: timestamps, for models with a time bias
+        l2_norm: score by cosine similarity, for models trained with L2 normalization (v9)
+        time_bias_from: "own" measures time gaps from each position's own item. "next" measures
+            them from the item it predicts (HSTU's convention, --time-bias-from in v7 and v9):
+            the next input item, and the ground truth's timestamp at the last position.
+
+    Returns:
+        (HR@K, NDCG@K), each averaged over all users
     """
+    if time_bias_from not in ("own", "next"):
+        raise ValueError(f"time_bias_from must be 'own' or 'next', got {time_bias_from!r}")
     hrs, ndcgs = [], []
     eval_max_len = max_len - 1
 
     # Pre-build all user sequences, timestamps, and ground truths
     all_seqs = []
     all_ts = []
+    all_query_ts = []  # only for time_bias_from="next"
     all_gts = []
     all_seens = []
     has_timestamps = user_train_ts is not None and len(user_train_ts) > 0
@@ -97,6 +129,11 @@ def evaluate(
             else:
                 ts_seq = [0] * (eval_max_len - ts_len) + ts_seq
             all_ts.append(ts_seq)
+            if time_bias_from == "next":
+                # each position's query time is the next item's timestamp; the last position's is
+                # the timestamp of the item being ranked
+                gt_ts = user_valid_ts[user][0] if mode == "valid" else user_test_ts[user][0]
+                all_query_ts.append(ts_seq[1:] + [gt_ts])
 
         # seen = every item the user interacted with before the ground truth, not only
         # the last max_len the model reads. These are masked out of the ranking, as in
@@ -130,7 +167,10 @@ def evaluate(
         if has_timestamps:
             batch_ts = all_ts[start:end]
             ts_batch = torch.tensor(batch_ts, dtype=torch.long, device=device)
-            output_batch = model(input_batch, timestamps=ts_batch)
+            query_batch = None
+            if time_bias_from == "next":
+                query_batch = torch.tensor(all_query_ts[start:end], dtype=torch.long, device=device)
+            output_batch = model(input_batch, timestamps=ts_batch, query_timestamps=query_batch)
         else:
             output_batch = model(input_batch)
         pred_batch = output_batch[:, -1, :]  # (batch_size, embedding_dim)
@@ -158,7 +198,9 @@ def evaluate(
         # Rank of the ground truth = how many items score strictly higher than it
         gt_indices = torch.tensor(batch_gts, dtype=torch.long, device=device) - 1  # item id -> column
         gt_scores = scores_batch[torch.arange(end - start, device=device), gt_indices]  # (batch_size,)
-        ranks = (scores_batch > gt_scores.unsqueeze(1)).sum(dim=1)  # (batch_size,)
+        # Written as "not <=" so a NaN score counts as higher: a model whose scores are NaN
+        # ranks its targets last instead of first
+        ranks = (~(scores_batch <= gt_scores.unsqueeze(1))).sum(dim=1)  # (batch_size,)
 
         # Convert ranks to metrics
         for rank in ranks.cpu().tolist():
@@ -183,7 +225,15 @@ def demo(
     user_train_ts: Optional[Dict[int, List[int]]] = None,
     user_valid_ts: Optional[Dict[int, List[int]]] = None,
     l2_norm: bool = False,
+    user_test_ts: Optional[Dict[int, List[int]]] = None,
+    time_bias_from: str = "own",
 ):
+    """Print one user's recent history, held-out test item and the model's top 10.
+
+    The model reads train + validation, as in evaluate(mode="test"), and seen items are left out.
+    The arguments mean the same as in evaluate().
+    """
+
     def name(item_id):
         return titles.get(item_id, f"item_{item_id}")
 
@@ -211,7 +261,12 @@ def demo(
     with torch.no_grad():
         if has_timestamps:
             ts_tensor = torch.tensor(ts_seq, dtype=torch.long, device=device).unsqueeze(0)
-            output = model(input_seq, timestamps=ts_tensor)
+            query_tensor = None
+            if time_bias_from == "next":
+                # as in evaluate(): measured from the next item's time, the test item's at the end
+                query = ts_seq[1:] + [user_test_ts[user][0]]
+                query_tensor = torch.tensor(query, dtype=torch.long, device=device).unsqueeze(0)
+            output = model(input_seq, timestamps=ts_tensor, query_timestamps=query_tensor)
         else:
             output = model(input_seq)
         pred = output[:, -1, :]  # (1, embedding_dim)

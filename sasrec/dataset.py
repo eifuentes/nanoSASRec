@@ -1,4 +1,13 @@
-"""dataset.py - data loading and batch sampling for nanoSASRec v6+ (train_v4.py has its own copy)"""
+"""
+dataset.py - data loading and batch sampling for nanoSASRec v6+ (train_v4.py has its own copy)
+
+data.py writes each dataset's leave-one-out split once: per user, the training sequence, the
+second-to-last item (validation) and the last item (test), oldest first. load_data() reads it.
+
+Training is next-item prediction at every position. sample_batch() turns a user's sequence
+[a, b, c, d] into input [a, b, c] and targets [b, c, d], left-padded with 0 to a fixed length,
+plus the negatives the loss scores each target against.
+"""
 
 import json
 import os
@@ -6,6 +15,7 @@ import random
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+import torch
 
 
 def load_data(
@@ -21,9 +31,18 @@ def load_data(
     Dict[int, List[int]],
     Dict[int, List[int]],
 ]:
-    """Load preprocessed dataset split from disk.
+    """Read the split that `python data.py --dataset <name>` wrote to data_dir/dataset/split.json.
 
-    Returns: user_train, user_valid, user_test, num_users, num_items, item_id_map
+    Users and items are numbered from 1; item 0 is padding. Timestamp dicts are empty for a
+    dataset without timestamps.
+
+    Returns:
+        user_train: user -> training item IDs, oldest first
+        user_valid: user -> [validation item]
+        user_test: user -> [test item]
+        num_users, num_items: counts, so IDs run 1..num_users and 1..num_items
+        item_id_map: item ID -> the dataset's own item ID (e.g. the MovieLens movie ID)
+        user_train_ts, user_valid_ts, user_test_ts: the matching timestamps, in seconds
     """
     dataset_split_filepath = f"{data_dir}/{dataset}/split.json"
     assert os.path.exists(dataset_split_filepath), f"Run `python data.py --dataset {dataset}` first"
@@ -58,6 +77,7 @@ def load_data(
 
 
 def load_item_titles(data_dir: str, dataset: str, item_id_map: Dict[int, str]) -> Dict[int, str]:
+    """Item ID -> title, for the demo's readable output. Empty if the dataset has no titles.json."""
     titles_path = f"{data_dir}/{dataset}/titles.json"
     if not os.path.exists(titles_path):
         return {}
@@ -74,22 +94,31 @@ def sample_batch(
     batch_size: int,
     num_negs: int,
     timestamps: Optional[Dict[int, List[int]]] = None,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray]]:
+    target_timestamps: bool = False,
+) -> Tuple[Optional[np.ndarray], ...]:
+    """Sample batch_size distinct users and build one next-item training batch from them.
+
+    Each user's last max_len training items are split into input and target, shifted by one:
+    the item at position t is the target for the input at position t - 1. Shorter histories are
+    padded with 0 on the left, so the most recent item is always in the last column.
+
+    Negatives are drawn per user: num_negs items the user has never interacted with, shared by
+    every position (the default in v6-v8 and v11). With per-position negatives (v9's default),
+    callers pass num_negs=0 and draw them with sample_negatives_per_position() instead.
+
+    Randomness comes from Python's and NumPy's global RNGs, so call set_seed(...) first.
+
+    Returns NumPy arrays (the training loop moves them to torch tensors on the device):
+        input_seq: (batch_size, max_len - 1) item IDs the model reads
+        pos_seq: (batch_size, max_len - 1) the next item at each position, 0 where padded
+        neg_seq: (batch_size, num_negs) per-user negatives
+        input_ts: (batch_size, max_len - 1) timestamps of input_seq, or None without timestamps
+        target_ts: (batch_size, max_len - 1) timestamps of pos_seq, only with
+            target_timestamps=True: the query times for "--time-bias-from next"
     """
-    Constructs a training batch for autoregressive sequence recommendation models like SASRec.
+    if target_timestamps and timestamps is None:
+        raise ValueError("target_timestamps=True needs timestamps")
 
-    Returns three numpy arrays each comprised of sampled users of batch_size to create the batch
-        - input of user's sequences truncated to remove the last item, shape(batch_size, max_len -1)
-        - positive targets are the shifted-by-one ground truth next items, shape(batch_size, max_len -1)
-        - target of per user unseen items treated as negatives to be used in contrastive training, shape(batch_size, num_negs)
-
-    We use NumPy arrays for the batches because they are
-    memory-contiguous, which is required for efficient GPU processing.
-    PyTorch later handles these NumPy arrays very gracefully.
-
-    NOTE: Randomness is controlled by the caller. Training scripts should call
-    set_seed(...) before sampling and record that seed with the run.
-    """
     # 1. Sample users
     # NOTE: random.sample is 'without replacement', gives unique users
     batch_users = random.sample(range(1, num_users + 1), k=batch_size)
@@ -104,6 +133,7 @@ def sample_batch(
     timestamp_batch: Optional[np.ndarray] = None
     if timestamps is not None:
         timestamp_batch = np.zeros((batch_size, max_len - 1), dtype=np.int64)
+    target_timestamp_batch = np.zeros((batch_size, max_len - 1), dtype=np.int64) if target_timestamps else None
 
     # each record in the batch is a user sampled
     for i, user_id in enumerate(batch_users):
@@ -163,7 +193,24 @@ def sample_batch(
             input_ts = user_ts[:-1]  # same shift as items
             if timestamp_batch is not None:
                 timestamp_batch[i, :] = input_ts
+            if target_timestamp_batch is not None:
+                target_timestamp_batch[i, :] = user_ts[1:]  # same shift as the targets
 
+    if target_timestamps:
+        return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, timestamp_batch, target_timestamp_batch
     if timestamps is not None:
         return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, timestamp_batch
     return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, None
+
+
+def sample_negatives_per_position(pos_seq: torch.Tensor, num_items: int, num_negs: int) -> torch.Tensor:
+    """A fresh set of negatives for every position, drawn uniformly from the whole catalog (v9).
+
+    This is how HSTU and eSASRec draw negatives. Unlike sample_batch, it doesn't
+    skip the user's history, so a negative can equal the target; the loss masks those collisions.
+    Draws on pos_seq's device with torch's RNG, which set_seed(...) and checkpoints control.
+
+    Returns:
+        (batch_size, seq_len, num_negs) item IDs in 1..num_items (0 is padding)
+    """
+    return torch.randint(1, num_items + 1, (*pos_seq.shape, num_negs), device=pos_seq.device)

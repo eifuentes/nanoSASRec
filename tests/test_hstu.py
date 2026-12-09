@@ -71,7 +71,7 @@ def test_padding_changes_nothing():
     for layer in model.hstu_layers:
         layer.attn_norm.eps = 1e-12
     items = torch.tensor([[5, 9, 2, 7]])
-    timestamps = torch.tensor([[100, 200, 5_000, 90_000]])
+    timestamps = torch.tensor([[100, 200, 5_000, 90_000, 100_000]])  # the items' times, then now_ts
     padded = torch.cat([torch.zeros(1, 4, dtype=torch.long), items], dim=1)
     # padding timestamps are garbage on purpose: masked keys must not read them
     padded_ts = torch.cat([torch.tensor([[7, 10**9, 3, 12]]), timestamps], dim=1)
@@ -122,5 +122,5 @@ def test_each_single_change_from_hstus_layer_builds_and_runs(change):
     torch.manual_seed(0)
     model = HSTU(NUM_ITEMS, 9, dropout_rate=0.1, embedding_dim=16, num_blocks=2, num_heads=2, **change)
     items = torch.randint(1, NUM_ITEMS + 1, (2, 8))
-    timestamps = torch.cumsum(torch.randint(0, 100_000, (2, 8)), dim=1)
+    timestamps = torch.cumsum(torch.randint(0, 100_000, (2, 9)), dim=1)  # 8 items' times, then now_ts
     model(items, timestamps).sum().backward()

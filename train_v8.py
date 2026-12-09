@@ -13,9 +13,8 @@ relative bias idea and v7's loss:
       across heads)
 
 Each detail that mattered has a flag that switches it off, so it can be tested on its own
-(CURRICULUM v8, which also lists the ones that didn't). Two choices stay nanoSASRec's: the
-time bias measures from the query's own item, not the item being predicted, and the model ends
-in a LayerNorm until v9.
+(CURRICULUM v8, which also lists the ones that didn't). One choice stays nanoSASRec's: the
+model ends in a LayerNorm until v9.
 
 Run: `uv run python train_v8.py --device cuda`
 
@@ -184,7 +183,7 @@ def main():
         item_id_map,
         user_train_ts,
         user_valid_ts,
-        _,
+        user_test_ts,
         split,
     ) = load_data(args.data_dir, args.dataset)
     # the time bias reads timestamps, which data.py writes for both MovieLens datasets
@@ -244,7 +243,7 @@ def main():
             # Sampled input user sequences, causal preserving target positives, and, with --negatives user, one set of negatives per user
             # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
             # each row in batch_size is a sampled user
-            input_seq, pos_seq, neg_seq, input_timestamps = sample_batch(
+            input_seq, pos_seq, neg_seq, timestamps = sample_batch(
                 user_train,
                 users=train_users,
                 num_items=num_items,
@@ -258,12 +257,14 @@ def main():
             input_seq = torch.as_tensor(input_seq).to(device)  # (batch_size, seq_len)
             pos_seq = torch.as_tensor(pos_seq).to(device)  # (batch_size, seq_len)
             neg_seq = torch.as_tensor(neg_seq).to(device)  # (batch_size, num_negs)
-            if input_timestamps is not None:
-                input_timestamps = torch.as_tensor(input_timestamps).to(device)  # (batch_size, seq_len)
+            if timestamps is not None:
+                # (batch_size, seq_len + 1): each input's time, then the last target's. For every
+                # position, the next column is "now": the time of the item it predicts (bias.py)
+                timestamps = torch.as_tensor(timestamps).to(device)
 
             # Determine embeddings for input, positive and negative sequences
             output_embedding_seq = model.forward(
-                input_seq, timestamps=input_timestamps
+                input_seq, timestamps=timestamps
             )  # (batch_size, seq_len, embedding_dim)
             # Negatives: one set per user from sample_batch, or a fresh set at every position
             if args.negatives == "position":
@@ -304,6 +305,7 @@ def main():
                     topk=args.topk,
                     user_train_ts=user_train_ts,
                     user_valid_ts=user_valid_ts,
+                    user_test_ts=user_test_ts,
                     l2_norm=args.l2_norm,
                 )
             # log metrics and loss so far
@@ -348,6 +350,7 @@ def main():
             topk=args.topk,
             user_train_ts=user_train_ts,
             user_valid_ts=user_valid_ts,
+            user_test_ts=user_test_ts,
             l2_norm=args.l2_norm,
         )
     ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
@@ -374,6 +377,7 @@ def main():
                 titles,
                 user_train_ts=user_train_ts,
                 user_valid_ts=user_valid_ts,
+                user_test_ts=user_test_ts,
                 l2_norm=args.l2_norm,
             )
 

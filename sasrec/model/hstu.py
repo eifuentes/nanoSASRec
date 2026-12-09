@@ -17,9 +17,8 @@ Compared with SASRec's block:
       relative bias (bias.py) is learned per layer and shared across heads
 
 The differences from nanoSASRec's earlier HSTU that mattered are arguments, so each can be
-switched back on its own (CURRICULUM v8 also lists the ones that didn't). The defaults are HSTU's, except two choices nanoSASRec keeps:
-the time bias measures from the query's own item, not the item being predicted (bias.py), and
-the model ends in a LayerNorm until v9 replaces it with L2 normalization.
+switched back on its own (CURRICULUM v8 also lists the ones that didn't). The defaults are HSTU's,
+except that the model ends in a LayerNorm until v9 replaces it with L2 normalization.
 
 References:
     - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU architecture
@@ -280,15 +279,13 @@ class HSTU(nn.Module):
         self,
         x: torch.Tensor,
         timestamps: Optional[torch.Tensor] = None,
-        query_timestamps: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Run the model on a batch of item sequences.
 
         Args:
             x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0
-            timestamps: (batch_size, seq_len) their timestamps in seconds, for the time bias
-            query_timestamps: (batch_size, seq_len) the time each position's time gaps are measured
-                from, or None for its own item's timestamp (bias.py, time_gaps)
+            timestamps: (batch_size, seq_len + 1) for the time bias, in seconds: each item's
+                timestamp, then now_ts, the time the last position predicts at (bias.py, time_gaps)
 
         Returns:
             (batch_size, seq_len, embedding_dim): at each position, the model's guess at the next
@@ -320,9 +317,8 @@ class HSTU(nn.Module):
         # bucket the time gaps once, shared by every layer's bias
         time_buckets = None
         if self.rel_time_bias != "none" and timestamps is not None:
-            time_buckets = bucket_time(
-                time_gaps(timestamps, query_timestamps), self.rel_time_bias
-            )  # (batch_size, seq_len, seq_len)
+            assert timestamps.size(1) == seq_len + 1, "timestamps needs each item's time, then now_ts"
+            time_buckets = bucket_time(time_gaps(timestamps), self.rel_time_bias)  # (batch_size, seq_len, seq_len)
 
         for hstu_layer in self.hstu_layers:
             h = hstu_layer(h, mask=mask, time_buckets=time_buckets)

@@ -55,7 +55,8 @@ Two independent groups reached the same conclusion in the same year: SASRec's un
   - **What it is.** Replaces softmax attention with SiLU, adds a relative attention bias (position + timestamp) and U(X) gating, and reports power-law scaling up to trillion-parameter models.
   - **Beyond the layer.** M-FALCON, an inference algorithm, scores many candidate items in one pass by computing the user's history once. Stochastic Length training samples a contiguous subsequence of each user's history instead of always the most recent items, which makes sequences of 8,192+ items affordable. ML-20M sequences average 144 items, so it may not matter here, and this repo doesn't use it.
   - **What v8 and v9 take from its ML-20M setup.** v8's layer: φ1 is SiLU on one combined projection of the LayerNorm-ed input. v9's recipe: 128 negatives per position (v9 uses 256), L2-normalized embeddings and temperature 0.05.
-  - **Two choices nanoSASRec doesn't copy.** Its final models train on the validation item, and its time bias reads the timestamp of the item being predicted (README [Benchmarks](README.md#benchmarks)).
+  - **Its time bias measures gaps from the item being predicted**, `ts[i+1] - ts[j]`. v7+ do the same and call that time `now_ts` ([CURRICULUM v7](CURRICULUM.md#v7-relative-position--time-bias) measures what it adds on MovieLens).
+  - **One choice nanoSASRec doesn't copy.** Its final models train on the validation item (README [Benchmarks](README.md#benchmarks)).
   - **Its split.** Its ML-20M numbers come from a split that orders tied timestamps differently from ours (see [eSASRec](#esasrec-2025)).
   - **Code:** [generative-recommenders](https://github.com/meta-recsys/generative-recommenders).
 - **FuXi-α, WWW 2025** (2502.03036): Extends the HSTU block with a Modified Feed-Forward Network (MFFN) using SwiGLU in a two-stage architecture. One of the re-run rows in the README's published results.

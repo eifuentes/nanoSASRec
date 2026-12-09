@@ -82,3 +82,35 @@ def test_a_split_file_from_before_the_split_option_asks_for_a_rerun(tiny_data_di
     monkeypatch.setattr(sys, "argv", ["train_v6.py", "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)])
     with pytest.raises(AssertionError, match="re-run `python data.py"):
         runpy.run_path(str(REPO / "train_v6.py"), run_name="__main__")
+
+
+def test_time_bias_study_runs_on_four_tiny_runs(tiny_data_dir, tmp_path, monkeypatch, capsys):
+    # study_time_bias.py compares runs trained with own and with next. Train its four runs at
+    # toy size, then check it prints both tables and saves every user's rank.
+    import study_time_bias
+
+    common = ["--dataset", "ml-1m", "--data-dir", str(tiny_data_dir), "--device", "cpu"]
+    tiny = ["--dim", "16", "--blocks", "1", "--heads", "2", "--max-len", "8", "--batch-size", "4"]
+    tiny += ["--num-negatives", "4", "--epochs", "1"]
+    runs = {}
+    for label, run_name in study_time_bias.RUNS.items():
+        script = run_name.split("-")[0] + ".py"
+        argv = [script, *common, *tiny, "--checkpoint-dir", str(tmp_path / label)]
+        argv += ["--time-bias-from", "next"] if label.endswith("next") else []
+        monkeypatch.setattr(sys, "argv", argv)
+        runpy.run_path(str(REPO / script), run_name="__main__")
+        runs[label] = str(next((tmp_path / label).iterdir()))
+    monkeypatch.setattr(study_time_bias, "RUNS", runs)
+    out_path = tmp_path / "study.json"
+    monkeypatch.setattr(sys, "argv", ["study_time_bias.py", *common, "--checkpoint-dir", "", "--out", str(out_path)])
+    capsys.readouterr()
+    study_time_bias.main()
+    out = capsys.readouterr().out
+
+    assert "## 1. HR@10 by the gap" in out and "## 2. HR@10 of the next models" in out
+    saved = json.loads(out_path.read_text())
+    num_users = len(saved["gaps"]["test"])
+    assert set(saved["ranks"]["HSTU, own"]["test"]) == {"exact"}  # an own model reads no request time
+    shifted = saved["ranks"]["HSTU, next"]["test"]
+    assert set(shifted) == {"exact", "1 minute", "10 minutes", "1 hour", "1 day", "last input"}
+    assert all(len(ranks) == num_users for ranks in shifted.values())

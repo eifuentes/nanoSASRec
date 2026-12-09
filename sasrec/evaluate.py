@@ -12,7 +12,7 @@ Both are averaged over all users. CURRICULUM.md ("Reading the Metrics") explains
 """
 
 import math
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import torch
 
@@ -46,7 +46,7 @@ def _score_full_catalog(
     return scores
 
 
-def evaluate(
+def rank_held_out(
     model: Union[SASRec, HSTU],
     user_train: Dict[int, List[int]],
     user_valid: Dict[int, List[int]],
@@ -56,15 +56,15 @@ def evaluate(
     max_len: int,
     device: torch.device,
     mode: str = "valid",
-    topk: int = 10,
     eval_batch_size: int = 256,
     user_train_ts: Optional[Dict[int, List[int]]] = None,
     user_valid_ts: Optional[Dict[int, List[int]]] = None,
     l2_norm: bool = False,
     user_test_ts: Optional[Dict[int, List[int]]] = None,
     time_bias_from: str = "own",
-) -> Tuple[float, float]:
-    """Full-catalog HR@K and NDCG@K on the validation or test split.
+    request_ts: Optional[Dict[int, int]] = None,
+) -> Dict[int, int]:
+    """Where each user's held-out validation or test item lands in the full-catalog ranking.
 
     mode="valid" ranks the second-to-last item given the train history.
     mode="test" ranks the last item given the train + valid history (train only, when the
@@ -83,21 +83,23 @@ def evaluate(
         max_len: the training max_len; the model reads the last max_len - 1 items
         device: where to run the model
         mode: "valid" or "test"
-        topk: K in HR@K and NDCG@K
         eval_batch_size: users scored per forward pass
         user_train_ts, user_valid_ts, user_test_ts: timestamps, for models with a time bias
         l2_norm: score by cosine similarity, for models trained with L2 normalization (v9)
         time_bias_from: "own" measures time gaps from each position's own item. "next" measures
             them from the item it predicts (HSTU's convention, --time-bias-from in v7 and v9):
             the next input item, and the ground truth's timestamp at the last position.
+        request_ts: user -> the time to use at the last position with time_bias_from="next",
+            instead of the ground truth's timestamp. A live system knows when the request arrived,
+            not when the user will act on the answer (study_time_bias.py).
 
     Returns:
-        (HR@K, NDCG@K), each averaged over the users that have an item to rank in this mode
-        (every user on MovieLens; a history too short to hold one out has none, see data.py)
+        user -> rank of the held-out item, 0 for the top, for the users that have an item to
+        rank in this mode (every user on MovieLens; a history too short to hold one out has
+        none, see data.py)
     """
     if time_bias_from not in ("own", "next"):
         raise ValueError(f"time_bias_from must be 'own' or 'next', got {time_bias_from!r}")
-    hrs, ndcgs = [], []
     eval_max_len = max_len - 1
 
     # Pre-build all user sequences, timestamps, and ground truths
@@ -106,6 +108,8 @@ def evaluate(
     all_query_ts = []  # only for time_bias_from="next"
     all_gts = []
     all_seens = []
+    all_users = []  # the users that have an item to rank
+    all_ranks = []
     has_timestamps = user_train_ts is not None and len(user_train_ts) > 0
 
     for user in range(1, num_users + 1):
@@ -138,12 +142,13 @@ def evaluate(
                 # each position's query time is the next item's timestamp; the last position's is
                 # the timestamp of the item being ranked
                 gt_ts = user_valid_ts[user][0] if mode == "valid" else user_test_ts[user][0]
-                all_query_ts.append(ts_seq[1:] + [gt_ts])
+                all_query_ts.append(ts_seq[1:] + [gt_ts if request_ts is None else request_ts[user]])
 
         # seen = every item the user interacted with before the ground truth, not only
         # the last max_len the model reads. These are masked out of the ranking, as in
         # eSASRec (RecTools' filter_viewed). This assumes no repeat consumption, which
         # holds for MovieLens: a repeated ground truth would be masked and count as a miss.
+        all_users.append(user)
         all_gts.append(held_out[0])
         if mode == "valid":
             all_seens.append(set(user_train[user]))
@@ -209,15 +214,57 @@ def evaluate(
         # Written as "not <=" so a NaN score counts as higher: a model whose scores are NaN
         # ranks its targets last instead of first
         ranks = (~(scores_batch <= gt_scores.unsqueeze(1))).sum(dim=1)  # (batch_size,)
+        all_ranks.extend(ranks.cpu().tolist())
 
-        # Convert ranks to metrics
-        for rank in ranks.cpu().tolist():
-            hrs.append(1.0 if rank < topk else 0.0)
-            ndcgs.append((1.0 / math.log2(rank + 2)) if rank < topk else 0.0)
+    return dict(zip(all_users, all_ranks))
 
-    hr_at = sum(hrs) / num_ranked
-    ndcg_at = sum(ndcgs) / num_ranked
-    return hr_at, ndcg_at
+
+def hit_rate_and_ndcg(ranks: Iterable[int], topk: int = 10) -> Tuple[float, float]:
+    """Average ranks (0 is the top) into (HR@K, NDCG@K): see the top of this file."""
+    ranks = list(ranks)
+    hr = sum(1.0 for rank in ranks if rank < topk) / len(ranks)
+    ndcg = sum(1.0 / math.log2(rank + 2) for rank in ranks if rank < topk) / len(ranks)
+    return hr, ndcg
+
+
+def evaluate(
+    model: Union[SASRec, HSTU],
+    user_train: Dict[int, List[int]],
+    user_valid: Dict[int, List[int]],
+    user_test: Dict[int, List[int]],
+    num_users: int,
+    num_items: int,
+    max_len: int,
+    device: torch.device,
+    mode: str = "valid",
+    topk: int = 10,
+    eval_batch_size: int = 256,
+    user_train_ts: Optional[Dict[int, List[int]]] = None,
+    user_valid_ts: Optional[Dict[int, List[int]]] = None,
+    l2_norm: bool = False,
+    user_test_ts: Optional[Dict[int, List[int]]] = None,
+    time_bias_from: str = "own",
+) -> Tuple[float, float]:
+    """Full-catalog (HR@K, NDCG@K) on the validation or test split, averaged over the users
+    that have an item to rank. topk is K; the other arguments are rank_held_out()'s."""
+    ranks = rank_held_out(
+        model,
+        user_train,
+        user_valid,
+        user_test,
+        num_users,
+        num_items,
+        max_len,
+        device,
+        mode=mode,
+        eval_batch_size=eval_batch_size,
+        user_train_ts=user_train_ts,
+        user_valid_ts=user_valid_ts,
+        l2_norm=l2_norm,
+        user_test_ts=user_test_ts,
+        time_bias_from=time_bias_from,
+    )
+    return hit_rate_and_ndcg(ranks.values(), topk)
 
 
 def demo(

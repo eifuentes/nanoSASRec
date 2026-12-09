@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from data import reindex_and_split, split_sequence
-from sasrec.evaluate import evaluate
+from sasrec.evaluate import evaluate, hit_rate_and_ndcg, rank_held_out
 
 
 def test_split_sorts_by_time_and_keeps_file_order_on_ties():
@@ -137,3 +137,27 @@ def test_evaluate_measures_time_from_the_ranked_item_with_time_bias_from_next():
         # the default measures from each position's own item
         evaluate(model, **split, **times, **kwargs, mode="test")
         assert model.seen[1] is None
+
+
+def test_rank_held_out_gives_each_users_rank_and_takes_a_request_time():
+    # evaluate() is rank_held_out() averaged. With time_bias_from="next", request_ts replaces
+    # the ranked item's timestamp at the last position: a live system knows when the request
+    # arrived, not when the user will act on the answer.
+    model = RecordingModel([100, 99, 90, 50, 60, 55])
+    split = dict(user_train={1: [1, 2], 2: [5]}, user_valid={1: [3], 2: []}, user_test={1: [4], 2: []}, num_users=2)
+    times = dict(user_train_ts={1: [10, 20], 2: [5]}, user_valid_ts={1: [30], 2: []}, user_test_ts={1: [40], 2: []})
+    kwargs = dict(num_items=6, max_len=5, device=torch.device("cpu"))
+    with torch.no_grad():
+        ranks = rank_held_out(model, **split, **times, **kwargs, mode="valid", time_bias_from="next")
+        assert ranks == {1: 0}  # user 2 has no validation item; item 3 tops user 1's unseen items
+        assert model.seen[1].tolist() == [[0, 10, 20, 30]]
+        assert hit_rate_and_ndcg(ranks.values(), topk=3) == evaluate(model, **split, **kwargs, mode="valid", topk=3)
+        rank_held_out(model, **split, **times, **kwargs, mode="valid", time_bias_from="next", request_ts={1: 25})
+        assert model.seen[1].tolist() == [[0, 10, 20, 25]]
+
+
+def test_hit_rate_and_ndcg_from_ranks():
+    # ranks 0 and 2 are in the top 3, rank 3 is not
+    hr, ndcg = hit_rate_and_ndcg([0, 2, 3], topk=3)
+    assert hr == pytest.approx(2 / 3)
+    assert ndcg == pytest.approx((1 / math.log2(2) + 1 / math.log2(4)) / 3)

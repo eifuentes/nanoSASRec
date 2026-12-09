@@ -77,7 +77,7 @@ In both, each user's history is sorted by time, and interactions with tied times
 
 `data.py --dataset <name>` writes the split to `data/<name>/split.json`: for each user, the training sequence, the validation item and the test item, with timestamps, plus a map from item index back to the MovieLens movie ID. Every training script reads it, so all versions train and evaluate on the same split. A `metadata.json` next to it records the source file, its MD5 and the protocol. `data.py` checks each download against the MD5 GroupLens publishes, and the ML-20M counts against the published numbers.
 
-Each history is split leave-one-out: the last item is the test target, the one before it the validation target, and the rest is training data ([diagram](CURRICULUM.md#reading-the-metrics)). From v4 onward, validation and test rank the ground truth against the full item catalog, leaving out items already in the user's history. v1-v3 keep sampled evaluation (the ground truth against 100 random items), because they teach loss functions.
+Each history is split leave-one-out: the last item is the test target, the one before it the validation target, and the rest is training data ([diagram](CURRICULUM.md#reading-the-metrics)). On your own data, `data.py --split` can hold out less: `train-test` (no validation) or `train` (everything trains, for a final fit before deploying). v6+ skip whatever evaluation the split leaves out, and v1-v4 need the default, `train-valid-test`, which every result here uses. From v4 onward, validation and test rank the ground truth against the full item catalog, leaving out items already in the user's history. v1-v3 keep sampled evaluation (the ground truth against 100 random items), because they teach loss functions.
 
 ## Benchmarks
 
@@ -161,7 +161,7 @@ uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20
 REMOTE_GPU_TYPE=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16 --num-negatives 512"
 ```
 
-Jobs run on an A10 (24 GB) unless `REMOTE_GPU_TYPE` names another [Modal GPU](https://modal.com/docs/guide/gpu). An A10 fits every version up to 16 blocks with 256 negatives. `--cmd` must pass `--dataset`. `bash sweep.sh` launches every ML-20M benchmark run this way.
+Jobs run on an A10 (24 GB) unless `REMOTE_GPU_TYPE` names another [Modal GPU](https://modal.com/docs/guide/gpu). An A10 fits every version up to 16 blocks with 256 negatives. `--cmd` must pass `--dataset`. The data is prepared with `data.py`'s default split; `--split train-test` or `--split train` before `--cmd` picks another. `bash sweep.sh` launches every ML-20M benchmark run this way.
 
 You can also use a regular GPU VM from providers like [Lambda](https://lambda.ai/instances), [Lightning AI](https://lightning.ai/), or any cloud where `uv sync` can run. This project is not sponsored. [DETAILS.md](DETAILS.md#remote-training-on-modal) has tips for running several Modal jobs at once.
 

@@ -34,7 +34,7 @@ import torch
 from torch.optim import Adam
 
 from sasrec import checkpoint, get_git_sha, set_seed, set_tf32
-from sasrec.dataset import load_data, load_item_titles, sample_batch, sample_negatives_per_position
+from sasrec.dataset import load_data, load_item_titles, sample_batch, sample_negatives_per_position, trainable_users
 from sasrec.evaluate import demo, evaluate
 from sasrec.loss import sampled_softmax_loss
 from sasrec.model import HSTU
@@ -49,6 +49,13 @@ def main():
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
     parser.add_argument("--batch-size", type=int, default=128, help="Number of examples per batch")
     parser.add_argument("--max-len", type=int, default=200, help="Max sequence length per user")
+    parser.add_argument(
+        "--min-train-items",
+        type=int,
+        default=2,
+        help="Train only on users with at least this many training items. 2 gives one input and one target, "
+        "the fewest that teaches anything; every MovieLens user has more",
+    )
     parser.add_argument("--dropout", type=float, default=0.2, help="Dropout rate")
     parser.add_argument("--dim", type=int, default=256, help="Embedding dimension size")
     parser.add_argument("--blocks", type=int, default=8, help="Number of attention blocks")
@@ -144,10 +151,14 @@ def main():
         user_train_ts,
         user_valid_ts,
         user_test_ts,
+        split,
     ) = load_data(args.data_dir, args.dataset)
     # HSTU's time bias reads timestamps, which data.py writes for both MovieLens datasets
     assert user_train_ts, "no timestamps in this split: re-run data.py to write them"
-    print("Dataset Lengths:", len(user_train), len(user_valid), len(user_test))
+    # data.py --split names what is held out (train-valid-test, the default, holds out both)
+    has_valid, has_test = "valid" in split, "test" in split
+    # users with enough training items to sample (all of them on MovieLens)
+    train_users = trainable_users(user_train, args.min_train_items)
     # load titles for future demos
     titles = load_item_titles(args.data_dir, args.dataset, item_id_map)
 
@@ -171,12 +182,12 @@ def main():
     # create and setup Adam optimizer
     # betas=(0.9, 0.98) from original Transformer paper, PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
-    batches_per_epoch = num_users // args.batch_size
+    batches_per_epoch = len(train_users) // args.batch_size
     print("Estimate batches per epoch:", batches_per_epoch)
 
     # Resume from this run's latest checkpoint, if there is one (e.g. after Modal preempts the container).
     # Same arguments -> same run directory, so re-running the same command continues where it left off.
-    run_checkpoint_dir = checkpoint.run_dir(args.checkpoint_dir, parser, args)
+    run_checkpoint_dir = checkpoint.run_dir(args.checkpoint_dir, parser, args, split)
     start_epoch = checkpoint.resume(run_checkpoint_dir, model, optimizer, args)
 
     # Training loop
@@ -195,7 +206,7 @@ def main():
             # each row in batch_size is a sampled user
             batch = sample_batch(
                 user_train,
-                num_users=num_users,
+                users=train_users,
                 num_items=num_items,
                 max_len=args.max_len,
                 batch_size=args.batch_size,
@@ -242,7 +253,7 @@ def main():
             epoch_loss += ssml.item()
 
         # log loss and periodically do evaluation
-        if (epoch + 1) % args.eval_every == 0 or (epoch + 1) == args.epochs:
+        if has_valid and ((epoch + 1) % args.eval_every == 0 or (epoch + 1) == args.epochs):
             # perform evaluation for HR@K and NDCG@K
             model.eval()
             with torch.no_grad():
@@ -283,6 +294,11 @@ def main():
         # save everything needed to resume from here, including the RNG states
         if args.checkpoint_every and ((epoch + 1) % args.checkpoint_every == 0 or (epoch + 1) == args.epochs):
             checkpoint.save(run_checkpoint_dir, epoch + 1, model, optimizer, args)
+
+    # with data.py --split train there is no test set: the last epoch's weights are the model
+    if not has_test:
+        print(f"No test items in this split, so no test metrics. Last checkpoint: {run_checkpoint_dir}")
+        return
 
     # test set evaluation
     model.eval()

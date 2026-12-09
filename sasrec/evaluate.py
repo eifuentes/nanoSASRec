@@ -67,7 +67,8 @@ def evaluate(
     """Full-catalog HR@K and NDCG@K on the validation or test split.
 
     mode="valid" ranks the second-to-last item given the train history.
-    mode="test" ranks the last item given the train + valid history.
+    mode="test" ranks the last item given the train + valid history (train only, when the
+    split has no validation item).
 
     The ground truth is ranked against every item in the catalog except the ones
     already in the user's input history. Both splits use the full catalog: metrics
@@ -91,7 +92,8 @@ def evaluate(
             the next input item, and the ground truth's timestamp at the last position.
 
     Returns:
-        (HR@K, NDCG@K), each averaged over all users
+        (HR@K, NDCG@K), each averaged over the users that have an item to rank in this mode
+        (every user on MovieLens; a history too short to hold one out has none, see data.py)
     """
     if time_bias_from not in ("own", "next"):
         raise ValueError(f"time_bias_from must be 'own' or 'next', got {time_bias_from!r}")
@@ -107,6 +109,9 @@ def evaluate(
     has_timestamps = user_train_ts is not None and len(user_train_ts) > 0
 
     for user in range(1, num_users + 1):
+        held_out = user_valid[user] if mode == "valid" else user_test[user]
+        if not held_out:
+            continue  # this user's history was too short to hold an item out, so nothing to rank
         user_seq = list(user_train[user])
         if mode == "test":
             user_seq = user_seq + user_valid[user]
@@ -139,11 +144,10 @@ def evaluate(
         # the last max_len the model reads. These are masked out of the ranking, as in
         # eSASRec (RecTools' filter_viewed). This assumes no repeat consumption, which
         # holds for MovieLens: a repeated ground truth would be masked and count as a miss.
+        all_gts.append(held_out[0])
         if mode == "valid":
-            all_gts.append(user_valid[user][0])
             all_seens.append(set(user_train[user]))
         else:
-            all_gts.append(user_test[user][0])
             all_seens.append(set(user_train[user]) | set(user_valid[user]))
 
     # Pre-compute all item embeddings once, shared by every batch. Item ids start at 1
@@ -155,9 +159,13 @@ def evaluate(
     if l2_norm:
         all_item_embs = torch.nn.functional.normalize(all_item_embs, p=2, dim=-1, eps=1e-6)
 
+    num_ranked = len(all_gts)
+    if num_ranked == 0:
+        raise ValueError(f"no user has a {mode} item to rank: check data.py --split")
+
     # Process in batches
-    for start in range(0, num_users, eval_batch_size):
-        end = min(start + eval_batch_size, num_users)
+    for start in range(0, num_ranked, eval_batch_size):
+        end = min(start + eval_batch_size, num_ranked)
         batch_seqs = all_seqs[start:end]
         batch_gts = all_gts[start:end]
         batch_seens = all_seens[start:end]
@@ -207,8 +215,8 @@ def evaluate(
             hrs.append(1.0 if rank < topk else 0.0)
             ndcgs.append((1.0 / math.log2(rank + 2)) if rank < topk else 0.0)
 
-    hr_at = sum(hrs) / num_users
-    ndcg_at = sum(ndcgs) / num_users
+    hr_at = sum(hrs) / num_ranked
+    ndcg_at = sum(ndcgs) / num_ranked
     return hr_at, ndcg_at
 
 

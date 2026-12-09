@@ -2,9 +2,10 @@
 
 import math
 
+import pytest
 import torch
 
-from data import reindex_and_split
+from data import reindex_and_split, split_sequence
 from sasrec.evaluate import evaluate
 
 
@@ -34,6 +35,26 @@ def test_split_sorts_by_time_and_keeps_file_order_on_ties():
     assert split.user_train[2] == [5, 6]
     assert split.user_valid[2] == []
     assert split.user_test[2] == []
+
+
+def test_each_split_holds_out_the_most_recent_items():
+    seq = [1, 2, 3, 4, 5]
+    assert split_sequence(seq) == ([1, 2, 3], [4], [5])  # train-valid-test, the default
+    assert split_sequence(seq, "train-test") == ([1, 2, 3, 4], [], [5])
+    assert split_sequence(seq, "train") == ([1, 2, 3, 4, 5], [], [])
+    # a history with nothing left to train on after the held-out items goes entirely to training
+    assert split_sequence([1, 2], "train-valid-test") == ([1, 2], [], [])
+    assert split_sequence([1], "train-test") == ([1], [], [])
+    with pytest.raises(ValueError, match="split must be one of"):
+        split_sequence(seq, "train-valid")
+
+
+def test_split_cuts_timestamps_where_it_cuts_items():
+    interactions = [("u1", "a", 1), ("u1", "b", 2), ("u1", "c", 3), ("u1", "d", 4)]
+    split = reindex_and_split(interactions, "train-test")
+    assert split.split == "train-test"
+    assert (split.user_train[1], split.user_valid[1], split.user_test[1]) == ([1, 2, 3], [], [4])
+    assert (split.user_train_ts[1], split.user_valid_ts[1], split.user_test_ts[1]) == ([1, 2, 3], [], [4])
 
 
 class FixedScoreModel(torch.nn.Module):
@@ -77,6 +98,18 @@ def test_evaluate_scores_a_nan_model_as_a_miss():
     with torch.no_grad():
         assert evaluate(model, **split, **kwargs, mode="valid") == (0.0, 0.0)
         assert evaluate(model, **split, **kwargs, mode="test") == (0.0, 0.0)
+
+
+def test_evaluate_averages_over_users_with_an_item_to_rank():
+    # User 2's history was too short to hold out a validation item, so it is skipped,
+    # not counted as a miss: user 1's hit alone makes HR@3 = 1.
+    model = FixedScoreModel([100, 99, 90, 50, 60, 55])
+    split = dict(user_train={1: [1, 2], 2: [5]}, user_valid={1: [3], 2: []}, user_test={1: [4], 2: []}, num_users=2)
+    kwargs = dict(num_items=6, max_len=5, device=torch.device("cpu"), topk=3)
+    with torch.no_grad():
+        assert evaluate(model, **split, **kwargs, mode="valid") == (1.0, 1.0)
+        with pytest.raises(ValueError, match="no user has a valid item"):
+            evaluate(model, **{**split, "user_valid": {1: [], 2: []}}, **kwargs, mode="valid")
 
 
 class RecordingModel(FixedScoreModel):

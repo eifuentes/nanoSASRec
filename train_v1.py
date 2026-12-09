@@ -47,6 +47,10 @@ def load_data(
     assert os.path.exists(dataset_split_filepath), f"Run `python data.py --dataset {dataset}` first"
     with open(dataset_split_filepath) as f:
         dataset_split = json.load(f)
+    # v1-v4 always validate and test, so they need data.py's default split
+    assert dataset_split.get("split") == "train-valid-test", (
+        f"v1-v4 need the train-valid-test split: re-run `python data.py --dataset {dataset}` without --split"
+    )
 
     user_train = {int(k): v for k, v in dataset_split["user_train"].items()}
     user_valid = {int(k): v for k, v in dataset_split["user_valid"].items()}

@@ -49,6 +49,16 @@ def test_new_flag_at_its_default_keeps_the_run_name():
     assert checkpoint.run_dir("ckpt", after, after.parse_args(["--phi1", "swish-layernorm"])) != name
 
 
+def test_another_split_gets_its_own_run_directory():
+    # data.py --split train trains on more items than the default split, so it must not
+    # resume the default split's checkpoints. The default keeps the name runs already have.
+    parser = _parser()
+    args = parser.parse_args([])
+    default = checkpoint.run_dir("ckpt", parser, args)
+    assert checkpoint.run_dir("ckpt", parser, args, split="train-valid-test") == default
+    assert checkpoint.run_dir("ckpt", parser, args, split="train") != default
+
+
 def test_resume_refuses_a_checkpoint_written_under_an_old_default(tmp_path):
     # Defaults are left out of the run name, so changing one gives the new runs the old
     # runs' name. Resuming must catch it instead of continuing the old run.

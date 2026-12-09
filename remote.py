@@ -13,6 +13,10 @@ Runs use an A10 (24 GB), which fits every version up to 16 blocks with 256 negat
 to pick another GPU for bigger runs, e.g. 16 blocks with 512 negatives per position:
     REMOTE_GPU_TYPE=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16 --num-negatives 512"
 
+data.py runs first, with its default split (train-valid-test). --split picks another, e.g. a final
+fit on every item before deploying:
+    uv run modal run --detach remote.py --split train --cmd "python -u train_v9.py --dataset ml-20m"
+
 Logs are viewable in the Modal dashboard after detaching.
 """
 
@@ -45,8 +49,8 @@ checkpoint_volume = modal.Volume.from_name("nanoSASRec-checkpoints", create_if_m
     timeout=86400,  # 24 hours
     volumes={"/app/data": data_volume, "/app/checkpoints": checkpoint_volume},
 )
-def train(cmd: str):
-    """Preprocess the dataset named in cmd onto the data volume, then run cmd in /app."""
+def train(cmd: str, split: str = "train-valid-test"):
+    """Preprocess the dataset named in cmd onto the data volume with data.py --split, then run cmd in /app."""
     import re
     import subprocess
 
@@ -57,7 +61,7 @@ def train(cmd: str):
         raise SystemExit("remote.py needs --dataset in --cmd, e.g. --dataset ml-20m")
     dataset = dataset_match.group(1)
 
-    subprocess.run(f"python -u data.py --dataset {dataset}", shell=True, cwd="/app", check=True)
+    subprocess.run(f"python -u data.py --dataset {dataset} --split {split}", shell=True, cwd="/app", check=True)
     # Commit the downloaded and processed data right away, not only when training finishes.
     # Jobs launched after this point find the dataset on the volume and skip the download.
     data_volume.commit()
@@ -67,8 +71,8 @@ def train(cmd: str):
 
 
 @app.local_entrypoint()
-def main(cmd: str):
+def main(cmd: str, split: str = "train-valid-test"):
     """Add --device cuda to cmd and start train() on Modal; with --detach it keeps running after you disconnect."""
     cmd += " --device cuda"
-    print(f"Running: {cmd}")
-    train.spawn(cmd)
+    print(f"Running: {cmd} (data.py --split {split})")
+    train.spawn(cmd, split)

@@ -47,9 +47,15 @@ def _run_config(parser: ArgumentParser, args: Namespace) -> dict:
     return {k: v for k, v in vars(args).items() if k not in ARGS_EXCLUDED_FROM_RUN_HASH and v != parser.get_default(k)}
 
 
-def run_dir(checkpoint_dir: str, parser: ArgumentParser, args: Namespace) -> str:
-    """Directory for this run's checkpoints, e.g. checkpoints/train_v7-ml-20m-seed42-3f9a1c2e."""
+def run_dir(checkpoint_dir: str, parser: ArgumentParser, args: Namespace, split: str = "train-valid-test") -> str:
+    """Directory for this run's checkpoints, e.g. checkpoints/train_v7-ml-20m-seed42-3f9a1c2e.
+
+    `split` is the data.py --split the run trains on. Another split trains on different items, so
+    it gets its own directory instead of resuming the default split's checkpoints.
+    """
     config = _run_config(parser, args)
+    if split != "train-valid-test":
+        config["split"] = split
     # Keep the first 8 hex characters (32 bits) of the hash: short enough to read in a path,
     # and long enough that two different configurations practically never share one.
     digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]

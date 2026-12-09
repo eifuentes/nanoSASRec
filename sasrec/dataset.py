@@ -1,8 +1,9 @@
 """
 dataset.py - data loading and batch sampling for nanoSASRec v6+ (train_v4.py has its own copy)
 
-data.py writes each dataset's leave-one-out split once: per user, the training sequence, the
-second-to-last item (validation) and the last item (test), oldest first. load_data() reads it.
+data.py writes each dataset's split once: per user, the training sequence, the second-to-last
+item (validation) and the last item (test), oldest first. With `data.py --split train-test` or
+`--split train`, the validation and test lists are empty. load_data() reads it.
 
 Training is next-item prediction at every position. sample_batch() turns a user's sequence
 [a, b, c, d] into input [a, b, c] and targets [b, c, d], left-padded with 0 to a fixed length,
@@ -12,7 +13,7 @@ plus the negatives the loss scores each target against.
 import json
 import os
 import random
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -30,6 +31,7 @@ def load_data(
     Dict[int, List[int]],
     Dict[int, List[int]],
     Dict[int, List[int]],
+    str,
 ]:
     """Read the split that `python data.py --dataset <name>` wrote to data_dir/dataset/split.json.
 
@@ -38,16 +40,18 @@ def load_data(
 
     Returns:
         user_train: user -> training item IDs, oldest first
-        user_valid: user -> [validation item]
-        user_test: user -> [test item]
+        user_valid: user -> [validation item], or [] when the split has no validation
+        user_test: user -> [test item], or [] when the split has no test
         num_users, num_items: counts, so IDs run 1..num_users and 1..num_items
         item_id_map: item ID -> the dataset's own item ID (e.g. the MovieLens movie ID)
         user_train_ts, user_valid_ts, user_test_ts: the matching timestamps, in seconds
+        split: the name of the split data.py wrote, e.g. "train-valid-test" (data.SPLITS)
     """
     dataset_split_filepath = f"{data_dir}/{dataset}/split.json"
     assert os.path.exists(dataset_split_filepath), f"Run `python data.py --dataset {dataset}` first"
     with open(dataset_split_filepath) as f:
         dataset_split = json.load(f)
+    assert "split" in dataset_split, f"Old split file: re-run `python data.py --dataset {dataset}`"
 
     user_train = {int(k): v for k, v in dataset_split["user_train"].items()}
     user_train_ts = {int(k): v for k, v in dataset_split.get("user_train_timestamps", {}).items()}
@@ -62,6 +66,9 @@ def load_data(
     item_id_map = {int(k): v for k, v in dataset_split["item_id_map"].items()}
 
     print(f"Number Users: {num_users:,}\nNumber Items: {num_items:,}")
+    num_valid = sum(1 for items in user_valid.values() if items)
+    num_test = sum(1 for items in user_test.values() if items)
+    print(f"Split: {dataset_split['split']} ({num_valid:,} validation items, {num_test:,} test items)")
 
     return (
         user_train,
@@ -73,6 +80,7 @@ def load_data(
         user_train_ts,
         user_valid_ts,
         user_test_ts,
+        dataset_split["split"],
     )
 
 
@@ -86,9 +94,18 @@ def load_item_titles(data_dir: str, dataset: str, item_id_map: Dict[int, str]) -
     return {idx: raw_titles[raw_id] for idx, raw_id in item_id_map.items() if raw_id in raw_titles}
 
 
+def trainable_users(user_train: Dict[int, List[int]], min_items: int = 2) -> List[int]:
+    """The users sample_batch() draws from: those with at least min_items training items.
+
+    Training needs one input and one target, so 2 is the fewest that teaches anything; a user with
+    fewer would fill a batch row with padding. Every ML-1M and ML-20M user qualifies.
+    """
+    return [user for user in sorted(user_train) if len(user_train[user]) >= min_items]
+
+
 def sample_batch(
     user_train: Dict[int, List[int]],
-    num_users: int,
+    users: Sequence[int],
     num_items: int,
     max_len: int,
     batch_size: int,
@@ -96,7 +113,8 @@ def sample_batch(
     timestamps: Optional[Dict[int, List[int]]] = None,
     target_timestamps: bool = False,
 ) -> Tuple[Optional[np.ndarray], ...]:
-    """Sample batch_size distinct users and build one next-item training batch from them.
+    """Sample batch_size distinct users from `users` (trainable_users()) and build one next-item
+    training batch from them.
 
     Each user's last max_len training items are split into input and target, shifted by one:
     the item at position t is the target for the input at position t - 1. Shorter histories are
@@ -121,7 +139,7 @@ def sample_batch(
 
     # 1. Sample users
     # NOTE: random.sample is 'without replacement', gives unique users
-    batch_users = random.sample(range(1, num_users + 1), k=batch_size)
+    batch_users = random.sample(users, k=batch_size)
 
     # 2. Pre-allocate matrices in memory of type int64 which is equal to torch LongTensor later
     # NOTE: (max_len - 1) is a result of the position prediction setup of autoregressive models like SASRec

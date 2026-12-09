@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from sasrec.dataset import sample_batch
+from sasrec.dataset import sample_batch, trainable_users
 
 
 def test_batch_shifts_targets_pads_left_and_never_samples_seen_items():
@@ -12,7 +12,7 @@ def test_batch_shifts_targets_pads_left_and_never_samples_seen_items():
     max_len = 5  # keeps the 5 most recent items: 4 inputs and 4 targets
 
     inputs, targets, negatives, ts = sample_batch(
-        user_train, num_users=2, num_items=12, max_len=max_len, batch_size=2, num_negs=4, timestamps=timestamps
+        user_train, users=[1, 2], num_items=12, max_len=max_len, batch_size=2, num_negs=4, timestamps=timestamps
     )
     rows = {int(row[-1]): i for i, row in enumerate(targets)}  # last target identifies the user
     u1, u2 = rows[7], rows[10]
@@ -38,9 +38,15 @@ def test_target_timestamps_are_the_input_timestamps_shifted_by_one():
     user_train = {1: [3, 5, 7], 2: [1, 2, 4, 6, 8, 9, 10]}
     timestamps = {1: [10, 20, 30], 2: [1, 2, 3, 4, 5, 6, 7]}
     inputs, targets, _, ts, target_ts = sample_batch(
-        user_train, 2, 12, max_len=5, batch_size=2, num_negs=4, timestamps=timestamps, target_timestamps=True
+        user_train, [1, 2], 12, max_len=5, batch_size=2, num_negs=4, timestamps=timestamps, target_timestamps=True
     )
     rows = {int(row[-1]): i for i, row in enumerate(targets)}
     assert ts[rows[7]].tolist() == [0, 0, 10, 20]
     assert target_ts[rows[7]].tolist() == [0, 10, 20, 30]
     assert target_ts[rows[10]].tolist() == [4, 5, 6, 7]
+
+
+def test_trainable_users_need_an_input_and_a_target():
+    user_train = {1: [3, 5, 7], 2: [4], 3: [], 4: [1, 2]}
+    assert trainable_users(user_train) == [1, 4]
+    assert trainable_users(user_train, min_items=3) == [1]

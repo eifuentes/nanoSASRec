@@ -9,7 +9,8 @@ SASRec/BERT4Rec (5-core), which differs from HSTU's ML-1M.
 Shared protocol:
   - Treat ratings/reviews as implicit feedback (binary interaction)
   - Sort interactions by timestamp per user (stable sort: ties keep file order)
-  - Leave-one-out split: last item = test, second-to-last = valid, rest = train
+  - Leave-one-out split (--split, default train-valid-test): last item = test,
+    second-to-last = valid, rest = train. train-test and train hold out less (SPLITS below).
 
 Per-dataset filtering:
   - ml-1m:  5-core on users and items, as in SASRec / BERT4Rec
@@ -23,6 +24,7 @@ Per-dataset filtering:
 Usage:
   python data.py                    # downloads and preprocesses ML-1M
   python data.py --dataset ml-20m   # preprocesses MovieLens-20M
+  python data.py --split train      # no validation or test: fit on everything, e.g. before deploying
 """
 
 import argparse
@@ -33,7 +35,7 @@ import os
 import zipfile
 from collections import Counter, defaultdict
 from itertools import chain
-from typing import Dict, List, NamedTuple
+from typing import Dict, List, NamedTuple, Tuple
 from urllib.request import urlretrieve
 
 # ---------------------------------------------------------------------------
@@ -158,9 +160,34 @@ def kcore_filter(interactions: list, k: int = 5):
 # ---------------------------------------------------------------------------
 
 
+# What each split holds out of every user's time-ordered history. Leave-one-out: the most recent
+# item is the test target and the one before it the validation target (Kang & McAuley 2018,
+# Section IV-A). Every published number in this repo uses train-valid-test.
+SPLITS = {
+    "train-valid-test": "last item -> test, second-to-last -> validation, the rest -> training",
+    "train-test": "last item -> test, the rest -> training; no validation",
+    "train": "every item -> training; no validation or test, e.g. a final fit before deploying",
+}
+
+
+def split_sequence(seq: list, split: str = "train-valid-test") -> Tuple[list, list, list]:
+    """Cut one user's time-ordered history into (train, valid, test) as `split` says (SPLITS).
+
+    valid and test hold one item each when the split has them. A history too short to keep at
+    least one training item after the held-out items goes entirely to training.
+    """
+    if split not in SPLITS:
+        raise ValueError(f"split must be one of {list(SPLITS)}, got {split!r}")
+    if split == "train-valid-test" and len(seq) >= 3:
+        return seq[:-2], [seq[-2]], [seq[-1]]
+    if split == "train-test" and len(seq) >= 2:
+        return seq[:-1], [], [seq[-1]]
+    return list(seq), [], []  # "train", or a history too short to hold anything out
+
+
 class DatasetSplit(NamedTuple):
-    """A leave-one-out split. Users and items are numbered from 1 (item 0 is padding), and each
-    *_ts dict holds the Unix timestamps that match its item lists."""
+    """A split of every user's history (SPLITS). Users and items are numbered from 1 (item 0 is
+    padding), and each *_ts dict holds the Unix timestamps that match its item lists."""
 
     user_train: Dict[int, List[int]]
     user_train_ts: Dict[int, List[int]]
@@ -171,22 +198,24 @@ class DatasetSplit(NamedTuple):
     num_users: int
     num_items: int
     item_map: Dict
+    split: str
 
 
-def reindex_and_split(interactions: list) -> DatasetSplit:
+def reindex_and_split(interactions: list, split: str = "train-valid-test") -> DatasetSplit:
     """
     Reindex users/items to contiguous integers starting from 1.
     Item 0 is reserved as the padding token.
 
-    Then apply leave-one-out temporal split:
+    Then split each user's history by time, as `split` says (SPLITS). With the default,
+    train-valid-test:
       - last item per user -> test
       - second-to-last   -> valid
       - rest              -> train
 
     Returns a DatasetSplit: per-user train, valid and test item lists with their timestamps,
-    num_users, num_items, and item_map (raw item ID -> new ID). valid and test hold one item
-    each, or are empty for a user with fewer than 3 interactions. The training scripts assume
-    every user has at least 3, which holds for ML-1M and ML-20M.
+    num_users, num_items, item_map (raw item ID -> new ID) and the split's name. valid and test
+    hold one item each when the split has them, and are empty for a user whose history is too
+    short (split_sequence). Every ML-1M and ML-20M user has enough.
     """
     # sort each user's history from oldest to newest. Python's sort is stable, so
     # interactions with the same timestamp keep their file order (see "ml-20m" below).
@@ -209,9 +238,7 @@ def reindex_and_split(interactions: list) -> DatasetSplit:
     num_users = len(user_seqs_raw)
     num_items = len(item_map)
 
-    # leave-one-out split
-    # (Kang & McAuley 2018, Section IV-A: "the most recent action for testing,
-    #  the second most recent action for validation, and all remaining for training")
+    # leave-one-out split, as `split` says (split_sequence)
     user_train = {}
     user_train_ts = {}
     user_valid = {}
@@ -226,26 +253,9 @@ def reindex_and_split(interactions: list) -> DatasetSplit:
         # NOTE: timestamps are unix epoch integers (seconds since 1970) — they don't need
         # reindexing like user/item IDs. They carry forward as-is through the split.
         ts = user_ts_raw[user_raw]
-        # conduct a split
-        if len(seq) < 3:
-            # not enough interactions for a proper split
-            # split for timestamps
-            user_train_ts[user] = ts
-            user_valid_ts[user] = []
-            user_test_ts[user] = []
-            # split for sequences
-            user_train[user] = [item_map[i] for i in seq]
-            user_valid[user] = []
-            user_test[user] = []
-        else:
-            # split for timestamps
-            user_train_ts[user] = ts[:-2]
-            user_valid_ts[user] = [ts[-2]]
-            user_test_ts[user] = [ts[-1]]
-            # split for sequences
-            user_train[user] = [item_map[i] for i in seq[:-2]]
-            user_valid[user] = [item_map[seq[-2]]]
-            user_test[user] = [item_map[seq[-1]]]
+        # items and timestamps are cut at the same places
+        user_train[user], user_valid[user], user_test[user] = split_sequence([item_map[i] for i in seq], split)
+        user_train_ts[user], user_valid_ts[user], user_test_ts[user] = split_sequence(ts, split)
 
     # item_map: raw_item_id -> reindexed_id
     # callers can invert this to map reindexed IDs back to original IDs
@@ -259,6 +269,7 @@ def reindex_and_split(interactions: list) -> DatasetSplit:
         num_users=num_users,
         num_items=num_items,
         item_map=item_map,
+        split=split,
     )
 
 
@@ -272,8 +283,8 @@ def write_txt(dataset: DatasetSplit, out_path: str):
     Write to the canonical SASRec .txt format:
       user_id item_id_1 item_id_2 ... item_id_n
 
-    This is the FULL sequence per user (train + valid + test concatenated).
-    The split is implicit: last = test, second-to-last = valid, rest = train.
+    This is the FULL sequence per user (train + valid + test concatenated), whatever the split;
+    metadata.json records which split split.json holds.
     """
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w") as f:
@@ -308,6 +319,7 @@ def write_split(dataset: DatasetSplit, out_dir: str):
     reverse_item_map = {str(v): k for k, v in dataset.item_map.items()}
 
     split = {
+        "split": dataset.split,
         "user_train": {str(k): v for k, v in dataset.user_train.items()},
         "user_valid": {str(k): v for k, v in dataset.user_valid.items()},
         "user_test": {str(k): v for k, v in dataset.user_test.items()},
@@ -331,7 +343,9 @@ def write_metadata(name: str, dataset: DatasetSplit, num_interactions: int, kcor
         "dataset": name,
         "source": {"url": URLS.get(name), "md5": MD5.get(name)},
         "kcore": 5 if kcore else None,
-        "split": "leave-one-out; per-user timestamp sort, ties keep source file order",
+        "split": dataset.split,
+        "split_rule": SPLITS[dataset.split],
+        "order": "per-user timestamp sort, ties keep source file order",
         "num_users": dataset.num_users,
         "num_items": dataset.num_items,
         "num_interactions": num_interactions,
@@ -423,6 +437,15 @@ def main():
         "--dataset", type=str, default="ml-1m", choices=list(DATASETS.keys()), help="Dataset to preprocess"
     )
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
+    parser.add_argument(
+        "--split",
+        type=str,
+        default="train-valid-test",
+        choices=list(SPLITS),
+        help="What each user's history is cut into. "
+        + ". ".join(f"{name}: {rule}" for name, rule in SPLITS.items())
+        + ". Every published number uses train-valid-test",
+    )
     args = parser.parse_args()
 
     ds = DATASETS[args.dataset]
@@ -446,8 +469,8 @@ def main():
         filtered = raw
 
     # step 3: reindex and split
-    print("\n[3/4] Reindexing and splitting ...")
-    dataset = reindex_and_split(filtered)
+    print(f"\n[3/4] Reindexing and splitting ({args.split}: {SPLITS[args.split]}) ...")
+    dataset = reindex_and_split(filtered, args.split)
 
     # sanity check against published dataset statistics, when the protocol pins them down
     expected = ds.get("expected")

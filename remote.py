@@ -49,8 +49,12 @@ checkpoint_volume = modal.Volume.from_name("nanoSASRec-checkpoints", create_if_m
     timeout=86400,  # 24 hours
     volumes={"/app/data": data_volume, "/app/checkpoints": checkpoint_volume},
 )
-def train(cmd: str, split: str = "train-valid-test"):
-    """Preprocess the dataset named in cmd onto the data volume with data.py --split, then run cmd in /app."""
+def train(cmd: str, split: str = "train-valid-test", git_sha: str = "unknown"):
+    """Preprocess the dataset named in cmd onto the data volume with data.py --split, then run cmd in /app.
+
+    git_sha is the launching machine's commit: the image has no .git, so the training script reads it
+    from NANOSASREC_GIT_SHA (sasrec.get_git_sha) and prints it at the top of the log.
+    """
     import re
     import subprocess
 
@@ -65,7 +69,7 @@ def train(cmd: str, split: str = "train-valid-test"):
     # Commit the downloaded and processed data right away, not only when training finishes.
     # Jobs launched after this point find the dataset on the volume and skip the download.
     data_volume.commit()
-    subprocess.run(cmd, shell=True, cwd="/app", check=True)
+    subprocess.run(cmd, shell=True, cwd="/app", check=True, env={**os.environ, "NANOSASREC_GIT_SHA": git_sha})
     data_volume.commit()
     checkpoint_volume.commit()
 
@@ -73,6 +77,9 @@ def train(cmd: str, split: str = "train-valid-test"):
 @app.local_entrypoint()
 def main(cmd: str, split: str = "train-valid-test"):
     """Add --device cuda to cmd and start train() on Modal; with --detach it keeps running after you disconnect."""
+    from sasrec import get_git_sha
+
     cmd += " --device cuda"
-    print(f"Running: {cmd} (data.py --split {split})")
-    train.spawn(cmd, split)
+    git_sha = get_git_sha()  # this machine's commit; uncommitted changes show as "-dirty"
+    print(f"Running: {cmd} (data.py --split {split}, git: {git_sha})")
+    train.spawn(cmd, split, git_sha)

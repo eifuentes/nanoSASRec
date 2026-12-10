@@ -4,7 +4,7 @@ Reference material that the [README](README.md) links to. You don't need it to f
 
 ## Remote training on Modal
 
-`remote.py` preprocesses the dataset named by `--dataset` in `--cmd` (it stops if there is none) with `data.py`'s default split, or the one its own `--split` names, mounts the local training scripts and the `sasrec/` package, adds `--device cuda`, and keeps downloaded data on a _Modal Volume_.
+`remote.py` preprocesses the dataset named by `--dataset` in `--cmd` (it stops if there is none) with `data.py`'s default split, or the one its own `--split` names, mounts the local training scripts and the `sasrec/` package, adds `--device cuda`, and keeps downloaded data on a _Modal Volume_. The image has no `.git`, so it passes your local commit to the job, and the log starts with it (`git: <sha>`, ending in `-dirty` if tracked files had uncommitted changes).
 
 Jobs run on an A10 (24 GB), which fits every version up to 16 blocks with 256 negatives. For more, such as 16 blocks with 512 negatives per position, set `REMOTE_GPU_TYPE` to another [Modal GPU](https://modal.com/docs/guide/gpu), e.g. `REMOTE_GPU_TYPE=A100-80GB`.
 

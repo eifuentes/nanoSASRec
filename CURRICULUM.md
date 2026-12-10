@@ -1,6 +1,6 @@
 # nanoSASRec Walkthrough
 
-A walkthrough of v1 to v10, plus an appendix on Dense All Action (v11). Each version builds on the one before and has a **Run** command that reproduces it and a **Takeaway**: what changed, the results, and what we learned. v1-v3 also show the full training output. v1-v4 train on MovieLens 1M and run on a laptop; v5-v10 train on MovieLens 20M on one GPU. Set `--device` to `cpu`, `mps` or `cuda` for your hardware.
+A walkthrough of v1 to v10, plus an appendix on Dense All Action (v11), an earlier experiment kept for context. Each version builds on the one before and has a **Run** command that reproduces it and a **Takeaway**: what changed, the results, and what we learned. v1-v3 also show the full training output. v1-v4 train on MovieLens 1M and run on a laptop; v5-v10 train on MovieLens 20M on one GPU. Set `--device` to `cpu`, `mps` or `cuda` for your hardware.
 
 ## Terms
 
@@ -13,6 +13,7 @@ A walkthrough of v1 to v10, plus an appendix on Dense All Action (v11). Each ver
 - **SiLU**: `x * sigmoid(x)`, a smooth ReLU. HSTU uses it in place of softmax and as φ1.
 - **φ1**: HSTU's nonlinearity on the projections before attention.
 - **Relative bias**: a learned number added to each attention score, read from how far apart two items are, in steps or in time (v7).
+- **`now_ts`**: the time a prediction is made, which the time bias measures its gaps back from. The next item's timestamp in training, the time of the request when serving (v7).
 - **Negatives per user / per position**: one random set of wrong items shared by every position of a user's sequence, or a fresh set at every position (v9).
 - **L2 normalization and temperature**: scaling the output and item embeddings to length 1, so scores are cosine similarities, then dividing scores by a small number (the temperature) to sharpen the softmax (v9).
 - **Full-catalog vs sampled evaluation**: ranking the held-out item against every item, or against 100 random ones (see Reading the Metrics).
@@ -488,9 +489,34 @@ Negative values mean "this item is in the future", and causal masking zeros thos
 
 v7 keeps v6's absolute position embeddings too, as HSTU does (`--no-abs-pos-emb` drops them).
 
-**Which item the time gap is measured from.** HSTU measures each gap from the item being predicted: `ts[i+1] - ts[j]`. At test time that is the test item's own timestamp, which a real system doesn't have before the user acts. nanoSASRec measures from the query's own item, `ts[i] - ts[j]`, by default in every version. `--time-bias-from next` (v7 and v9) measures from the item being predicted, as HSTU does; in a live system, the time of the request can stand in for it. Measured once on v9 (8 blocks, 100 epochs, seed 42), it adds 2.7 points of test HR@10 (0.3685 against 0.3411; validation 0.4051 against 0.3787). The [README](README.md#benchmarks) compares it with the published rows.
+**Time gaps are measured from "now".** A recommendation is made at some moment, and how long the user has been away matters: 10 seconds after their last rating they are mid-session, 3 weeks later they are starting fresh. So each position measures its time gaps back from the moment it predicts, not from its own item. Position `i` predicts item `i+1`, so its gap to item `j` is `ts[i+1] - ts[j]`, as in HSTU. The model reads one more timestamp than items: each item's time, then `now_ts`, the time the last position predicts at.
 
-**What each piece is worth.** These runs (validation, 8 blocks, seed 42, epoch 70, commit `227780d`) came before v7 settled on its defaults: they bucket both distances and time gaps the way T5 does (Raffel et al. 2020: 16 exact buckets, then 16 log-spaced), use no absolute positions, and train with 512 negatives per user.
+```
+items:       Alien     Heat      Fargo
+timestamps:  7:00:00   7:00:40   7:01:10   now_ts
+"now" for:             Alien     Heat      Fargo
+```
+
+In training, each position's "now" is the next item's timestamp, so a batch's timestamps are simply those of the whole sequence. In a live system, `now_ts` is the time of the request. MovieLens has no request log, so evaluation passes the held-out item's own timestamp. That is more exact than a live system gets: it knows when the request arrived, not when the user will act on the answer.
+
+**What "now" is worth, and how much of that is MovieLens.** Before this became the only mode, we trained v9 (HSTU) and v7 with v9's recipe both ways at 8 blocks: without a "now" (gaps from each position's own item, `ts[i] - ts[j]`) and with it. Then we grouped users by how long after their last input item they rated the held-out one ([this issue](https://github.com/eifuentes/nanoSASRec/issues/45) has every table). Test HR@10 for v9:
+
+| Time since the last item | Users | Without "now" | With "now" | Gain (points) |
+|--------------------------|-------|---------------|------------|---------------|
+| same second | 20.6% | 0.5795 | 0.6373 | +5.8 |
+| 1 second to 1 hour | 69.9% | 0.3032 | 0.3123 | +0.9 |
+| over 1 hour | 9.5% | 0.1023 | 0.1995 | +9.7 |
+| all users | 100% | 0.3411 | 0.3685 | +2.7 |
+
+v7 with v9's recipe gains the same: 0.3452 to 0.3733. On validation, v9 goes from 0.3787 to 0.4051 and v7 with the recipe from 0.3813 to 0.4096.
+
+- **Users who come back after an hour or more gain the most.** Their hit rate about doubles, and a live system gets this too, because it knows how long the user has been away. They are 1 in 10 users here and add 0.9 of the 2.7 points.
+- **Same-second ratings are a MovieLens quirk.** In ML-20M, 31% of ratings share an exact second with another rating by the same user, and 8.6% sit in groups of five or more, so the site must have saved them together. A gap of 0 tells the model the held-out item was saved with the last one. No request can happen between the two, so a live system never sees this case. It adds 1.2 points.
+- **In between, the gain is small and needs an accurate time.** We scored the same models again with `now_ts` moved 1 minute earlier (never before the last input item). The whole gain went away: 0.3441 on test, level with the model that has no "now" (0.3411), and 0.3669 on validation, below it (0.3787). For gaps over a day, a time 1 hour early cost nothing. Gaps are bucketed on a log scale, so what matters is the error relative to the gap.
+
+Two lessons for your own data. Train on the time you will have when serving: log the request time and use it as `now_ts`, because a model trained on exact times and given a slightly wrong one did no better than a model with no "now" at all. And read our time-aware numbers (v7 onward) with this in mind: of the 2.7 points "now" adds on the MovieLens test set, 1.2 come from same-second ratings and 0.6 more need a time accurate to seconds.
+
+**What each piece of the bias is worth.** These runs (validation, 8 blocks, seed 42, epoch 70, commit `227780d`) came before v7 settled on its defaults: they bucket both distances and time gaps the way T5 does (Raffel et al. 2020: 16 exact buckets, then 16 log-spaced), use no absolute positions, train with 512 negatives per user, and measure time gaps without a "now".
 
 | Bias | Validation HR@10 | Validation NDCG@10 |
 |------|------------------|--------------------|
@@ -505,7 +531,7 @@ v7 keeps v6's absolute position embeddings too, as HSTU does (`--no-abs-pos-emb`
 - **Time does most of the work.** Time alone ties both together (0.3762 against 0.3777), and position alone is clearly behind (0.3713), as Guo et al. (2024) report.
 - **Absolute positions probably help on top** (+0.35 points, one seed, just over our 0.3-point noise), so v7 keeps them.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):**
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
 
 | Config | Test HR@10 | Test NDCG@10 |
 |--------|------------|--------------|
@@ -539,7 +565,7 @@ Three things change from SASRec's block:
 
 v8 keeps v7's loss. Along with the block come HSTU's input (item embeddings × sqrt(d), forward positions), init and bias layout (one bias per layer, shared by its heads, where v7 has one per head, shared by all blocks). The tables below test most of these one at a time; forward against reversed positions isn't tested, since under left padding they are the same table with its rows relabeled (v4).
 
-**The details.** v8 follows the setup behind the paper's ML-20M results, including details the paper's text doesn't spell out. Each detail below has a flag that switches it to an alternative. These ablations (validation, 8 blocks, seed 42, commit `227780d`) trained with 512 negatives per user, before the switch to 256; v8 itself scored 0.3769 at epoch 70.
+**The details.** v8 follows the setup behind the paper's ML-20M results, including details the paper's text doesn't spell out. Each detail below has a flag that switches it to an alternative. These ablations (validation, 8 blocks, seed 42, commit `227780d`) trained with 512 negatives per user, before the switch to 256, and measured time gaps without a "now"; v8 itself scored 0.3769 at epoch 70.
 
 | Detail | HSTU (v8 default) | Flag | Validation HR@10 | Change |
 |--------|--------------------------|------|------------------|--------|
@@ -577,13 +603,11 @@ Dividing by n was expected to do nothing: n is the padded sequence length, a con
 
 **Heads.** HSTU's ML-20M setup uses 4 heads of 64 dimensions. v8 uses 8 heads of 32, like v5-v7. With 4 heads, v8 scored 0.3668 at epoch 50 against 0.3732, behind at every evaluation, though about 15% faster per epoch.
 
-**What stays ours.** Two choices differ from HSTU on purpose:
-- The time bias measures gaps from the query's own item (v7).
-- v8 ends in a LayerNorm and keeps v7's loss (256 negatives per user, temperature 1). HSTU ends in L2 normalization instead, part of the training recipe that v9 adds.
+**What stays ours.** v8 ends in a LayerNorm and keeps v7's loss (256 negatives per user, temperature 1). HSTU ends in L2 normalization instead, part of the training recipe that v9 adds.
 
 HSTU trains with AdamW and no weight decay, which is the same as our Adam.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):**
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
 
 | Config | Test HR@10 | Test NDCG@10 |
 |--------|------------|--------------|
@@ -609,7 +633,7 @@ With the same loss, HSTU's layer is 0.7 points behind SASRec's block on test and
 
 HSTU's ML-20M setup uses 128 negatives. v9 uses 256, eSASRec's number, which did better (below).
 
-**How many negatives, and does the recipe help?** Validation HR@10 at epoch 50, 8 blocks, seed 42. The model code is the same in every run (commits `227780d`, `2ad5293` and `eb9f661`).
+**How many negatives, and does the recipe help?** Validation HR@10 at epoch 50, 8 blocks, seed 42. The model code is the same in every run (commits `227780d`, `2ad5293` and `eb9f661`), and time gaps are measured without a "now".
 
 | Loss | 128 per position | 256 per position | 512 per position | 512 per user |
 |------|------------------|------------------|------------------|--------------|
@@ -624,7 +648,7 @@ HSTU's ML-20M setup uses 128 negatives. v9 uses 256, eSASRec's number, which did
 
 **v8's best details don't carry over.** Under the recipe (128 per position, epoch 70), SwishLayerNorm φ1 adds 0.06 points and learned LayerNorm scales cost 0.20, against +0.47 and +0.26 under v8's loss. So v9 keeps HSTU's SiLU and plain LayerNorms.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):**
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
 
 | Config | Test HR@10 | Test NDCG@10 |
 |--------|------------|--------------|
@@ -646,7 +670,7 @@ v10 runs v9 at 4, 8 and 16 blocks, the way v5 does for SASRec. HSTU's ML-20M set
 
 To see whether depth helps HSTU's layer in particular, v7 also runs with v9's recipe at 8 and 16 blocks: `uv run python train_v7.py --device cuda --negatives position --temperature 0.05 --l2-norm`, adding `--blocks 16` for 16.
 
-**Results on ML-20M (dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):**
+**Results on ML-20M (dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
 
 Test HR@10 / NDCG@10:
 
@@ -672,6 +696,8 @@ The 4- and 16-block v9 runs started at an earlier commit with the same model and
 `uv run python train_v11.py --device cuda`
 
 ### Takeaway
+
+This appendix is a record, not part of the curriculum path: its numbers come from v0.4.0, before time gaps were measured from `now_ts`, and it isn't rerun.
 
 **Why try it.** PinnerFormer (Pancha et al. 2022) introduced Dense All Action at Pinterest, and the HSTU paper discusses it. It trains each position on several future items at once, which gives more training signal per sequence.
 

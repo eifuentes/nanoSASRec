@@ -322,15 +322,13 @@ class SASRec(nn.Module):
         self,
         x: torch.Tensor,
         timestamps: Optional[torch.Tensor] = None,
-        query_timestamps: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Run the model on a batch of item sequences.
 
         Args:
             x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0
-            timestamps: (batch_size, seq_len) their timestamps in seconds, for the time bias
-            query_timestamps: (batch_size, seq_len) the time each position's time gaps are measured
-                from, or None for its own item's timestamp (bias.py, time_gaps)
+            timestamps: (batch_size, seq_len + 1) for the time bias, in seconds: each item's
+                timestamp, then now_ts, the time the last position predicts at (bias.py, time_gaps)
 
         Returns:
             (batch_size, seq_len, embedding_dim): at each position, the model's guess at the next
@@ -359,9 +357,8 @@ class SASRec(nn.Module):
         if self.relative_bias is not None:
             time_buckets = None
             if self.rel_time_bias != "none" and timestamps is not None:
-                time_buckets = bucket_time(
-                    time_gaps(timestamps, query_timestamps), self.rel_time_bias
-                )  # (batch_size, seq_len, seq_len)
+                assert timestamps.size(1) == seq_len + 1, "timestamps needs each item's time, then now_ts"
+                time_buckets = bucket_time(time_gaps(timestamps), self.rel_time_bias)  # (batch_size, seq_len, seq_len)
             bias = self.relative_bias(seq_len, time_buckets)
 
         # process through entire module list of attention blocks

@@ -1,5 +1,5 @@
-"""Smoke tests: v1-v3 train and evaluate end to end on a tiny dataset, and so do v7 and v9 with
---time-bias-from next. v6+ also run on data.py's train-test and train splits.
+"""Smoke tests: v1-v3 train and evaluate end to end on a tiny dataset, and v6+ run on data.py's
+train-test and train splits.
 
 v4+ get the same end-to-end check, and more, from test_checkpoint.py.
 """
@@ -29,21 +29,6 @@ def test_script_trains_and_evaluates(script, small_data_dir, monkeypatch, capsys
 
     losses = [float(x) for x in re.findall(r"Avg loss: ([-\d.naif]+)", out)]
     assert len(losses) == 2 and all(math.isfinite(x) for x in losses)
-    hr, ndcg = map(float, re.search(r"Test metrics: HR@10: ([\d.]+) NDCG@10: ([\d.]+)", out).groups())
-    assert 0 <= ndcg <= hr <= 1
-
-
-@pytest.mark.parametrize("script", ["train_v7.py", "train_v9.py"])
-def test_time_bias_from_next_trains_and_evaluates(script, tiny_data_dir, tmp_path, monkeypatch, capsys):
-    # --time-bias-from next, the opt-in that measures time gaps from the predicted item
-    argv = [script, "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir), "--device", "cpu"]
-    argv += ["--dim", "16", "--blocks", "1", "--heads", "2", "--max-len", "8", "--batch-size", "4"]
-    argv += ["--num-negatives", "4", "--epochs", "2", "--eval-every", "1", "--checkpoint-dir", str(tmp_path)]
-    argv += ["--time-bias-from", "next"]
-    monkeypatch.setattr(sys, "argv", argv)
-    runpy.run_path(str(REPO / script), run_name="__main__")
-    out = capsys.readouterr().out
-    assert re.search(r"Avg loss: [\d.]+ .* HR@10: [\d.]+", out)  # validation runs as usual
     hr, ndcg = map(float, re.search(r"Test metrics: HR@10: ([\d.]+) NDCG@10: ([\d.]+)", out).groups())
     assert 0 <= ndcg <= hr <= 1
 
@@ -82,3 +67,13 @@ def test_a_split_file_from_before_the_split_option_asks_for_a_rerun(tiny_data_di
     monkeypatch.setattr(sys, "argv", ["train_v6.py", "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)])
     with pytest.raises(AssertionError, match="re-run `python data.py"):
         runpy.run_path(str(REPO / "train_v6.py"), run_name="__main__")
+
+
+def test_git_sha_comes_from_the_launching_machine_on_modal(monkeypatch):
+    # Modal's image has no .git, so remote.py passes the launching commit in an environment variable
+    from sasrec import get_git_sha
+
+    monkeypatch.setenv("NANOSASREC_GIT_SHA", "abc1234-dirty")
+    assert get_git_sha() == "abc1234-dirty"
+    monkeypatch.delenv("NANOSASREC_GIT_SHA")
+    assert re.fullmatch(r"[0-9a-f]{7,}(-dirty)?|unknown", get_git_sha())

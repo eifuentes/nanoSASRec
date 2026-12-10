@@ -60,16 +60,22 @@ def set_tf32(enabled: bool):
 
 
 def get_git_sha() -> str:
-    """The current commit's short SHA, printed at the start of a run so results can be traced to code."""
+    """The current commit's short SHA, printed at the start of a run so results can be traced to code.
+
+    It ends in "-dirty" when tracked files have uncommitted changes, since the commit alone then
+    doesn't say what ran. Modal's containers have no .git, so remote.py passes the launching
+    machine's SHA in NANOSASREC_GIT_SHA.
+    """
+    if os.environ.get("NANOSASREC_GIT_SHA"):
+        return os.environ["NANOSASREC_GIT_SHA"]
     try:
         import subprocess
 
-        result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        return result.stdout.strip() if result.returncode == 0 else "unknown"
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5)
+        if sha.returncode != 0:
+            return "unknown"
+        # exit code 1 means tracked files differ from HEAD (new, untracked files don't count)
+        dirty = subprocess.run(["git", "diff", "--quiet", "HEAD"], capture_output=True, timeout=5).returncode == 1
+        return sha.stdout.strip() + ("-dirty" if dirty else "")
     except Exception:
         return "unknown"

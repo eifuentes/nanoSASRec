@@ -111,8 +111,7 @@ def sample_batch(
     batch_size: int,
     num_negs: int,
     timestamps: Optional[Dict[int, List[int]]] = None,
-    target_timestamps: bool = False,
-) -> Tuple[Optional[np.ndarray], ...]:
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray]]:
     """Sample batch_size distinct users from `users` (trainable_users()) and build one next-item
     training batch from them.
 
@@ -130,13 +129,11 @@ def sample_batch(
         input_seq: (batch_size, max_len - 1) item IDs the model reads
         pos_seq: (batch_size, max_len - 1) the next item at each position, 0 where padded
         neg_seq: (batch_size, num_negs) per-user negatives
-        input_ts: (batch_size, max_len - 1) timestamps of input_seq, or None without timestamps
-        target_ts: (batch_size, max_len - 1) timestamps of pos_seq, only with
-            target_timestamps=True: the query times for "--time-bias-from next"
+        timestamps: (batch_size, max_len) timestamps of the whole sequence, or None without
+            timestamps. One column more than input_seq: column t is the time of the input at
+            position t, and column t + 1 the time of its target, which is "now" for that
+            prediction (sasrec/model/bias.py, time_gaps)
     """
-    if target_timestamps and timestamps is None:
-        raise ValueError("target_timestamps=True needs timestamps")
-
     # 1. Sample users
     # NOTE: random.sample is 'without replacement', gives unique users
     batch_users = random.sample(users, k=batch_size)
@@ -150,8 +147,7 @@ def sample_batch(
     # Add pre-allocated timestamp batch
     timestamp_batch: Optional[np.ndarray] = None
     if timestamps is not None:
-        timestamp_batch = np.zeros((batch_size, max_len - 1), dtype=np.int64)
-    target_timestamp_batch = np.zeros((batch_size, max_len - 1), dtype=np.int64) if target_timestamps else None
+        timestamp_batch = np.zeros((batch_size, max_len), dtype=np.int64)
 
     # each record in the batch is a user sampled
     for i, user_id in enumerate(batch_users):
@@ -200,25 +196,18 @@ def sample_batch(
         target_pos_seq_batch[i, :] = target_user_seq
         target_neg_seq_batch[i, :] = user_negs
 
-        # 7. Build parallel timestamp sequence with same padding/truncation
-        if timestamps is not None:
+        # 7. Build the parallel timestamp sequence with the same padding/truncation. It is not
+        # shifted: all max_len timestamps are kept, the inputs' and the last target's
+        if timestamp_batch is not None:
             user_ts = timestamps[user_id]
             ts_len = len(user_ts)
             if ts_len >= max_len:
                 user_ts = user_ts[ts_len - max_len :]
             else:
                 user_ts = [0] * (max_len - ts_len) + user_ts
-            input_ts = user_ts[:-1]  # same shift as items
-            if timestamp_batch is not None:
-                timestamp_batch[i, :] = input_ts
-            if target_timestamp_batch is not None:
-                target_timestamp_batch[i, :] = user_ts[1:]  # same shift as the targets
+            timestamp_batch[i, :] = user_ts
 
-    if target_timestamps:
-        return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, timestamp_batch, target_timestamp_batch
-    if timestamps is not None:
-        return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, timestamp_batch
-    return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, None
+    return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch, timestamp_batch
 
 
 def sample_negatives_per_position(pos_seq: torch.Tensor, num_items: int, num_negs: int) -> torch.Tensor:

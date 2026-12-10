@@ -15,10 +15,12 @@ turned off with "none" (a dataset without timestamps has no time bias):
 T5 (Raffel et al. 2020) buckets distances instead: 16 exact, then 16 log-spaced. nanoSASRec
 tried that layout for both biases and it tied with these (CURRICULUM v7).
 
-By default the time gap is measured from the query's own item: ts[i] - ts[j]. HSTU measures
-it from the item being predicted, ts[i + 1] - ts[j], which stands in for the time of the request but
-at test time reads the test item's own timestamp. v7 and v9 offer it as an option
-("--time-bias-from next", CURRICULUM v7), off by default.
+Time gaps are measured from "now", the moment a prediction is made, not from the query's own
+item. Position i predicts item i + 1, so its gap to item j is ts[i + 1] - ts[j], as in HSTU. In
+training, "now" is the next item's timestamp. When serving, it is the time of the request
+(now_ts): whether the user is back after 10 seconds or 3 weeks changes what to recommend.
+MovieLens has no request log, so evaluation uses the held-out item's own timestamp, which is
+more exact than a live system gets (CURRICULUM v7).
 
 References:
     - Raffel et al., 2020 (arxiv: 1910.10683) - T5 relative position bias (bucketed distances)
@@ -61,18 +63,28 @@ def bucket_time(relative_timestamps: torch.Tensor, time_bias: TimeBias) -> torch
     raise ValueError(f"no time buckets for time_bias={time_bias!r}")
 
 
-def time_gaps(timestamps: torch.Tensor, query_timestamps: Optional[torch.Tensor] = None) -> torch.Tensor:
-    """Pairwise time gaps in seconds, from each query position i back to each key item j.
+def time_gaps(timestamps: torch.Tensor) -> torch.Tensor:
+    """Pairwise time gaps in seconds, from each query position's "now" back to each key item j.
 
-    By default the query's time is its own item's: ts[i] - ts[j]. Pass query_timestamps to measure
-    from another time instead. With the timestamp of the item each position predicts, this is
-    HSTU's ts[i + 1] - ts[j] ("--time-bias-from next"): at serving time, the time of the request.
+    timestamps has one more column than the model has positions: every item's timestamp, then
+    now_ts, the time the last position predicts at.
+
+        items:       a    b    c
+        timestamps:  ta   tb   tc   now_ts
+        "now" for:        a    b    c
+
+    Position i predicts item i + 1, so its "now" is ts[i + 1] and its gap to key j is
+    ts[i + 1] - ts[j]. In training now_ts is the last target's timestamp, so the batch's
+    timestamps are simply those of the whole sequence. When serving it is the time of the request.
 
     Unlike positional distances (the same for every user), time gaps are per user,
     so the shape is (batch_size, seq_len, seq_len), not (seq_len, seq_len).
+
+    Args:
+        timestamps: (batch_size, seq_len + 1)
     """
-    query = timestamps if query_timestamps is None else query_timestamps
-    return query.unsqueeze(2) - timestamps.unsqueeze(1)
+    now, keys = timestamps[:, 1:], timestamps[:, :-1]
+    return now.unsqueeze(2) - keys.unsqueeze(1)
 
 
 class RelativeAttentionBias(nn.Module):

@@ -52,7 +52,8 @@ def _inputs():
     torch.manual_seed(0)
     items = torch.randint(1, NUM_ITEMS + 1, (2, SEQ_LEN))
     items[0, :3] = 0  # one short history, padded on the left
-    timestamps = torch.cumsum(torch.randint(0, 100_000, (2, SEQ_LEN)), dim=1)
+    # one more timestamp than items: the last column is now_ts, the time the last position predicts at
+    timestamps = torch.cumsum(torch.randint(0, 100_000, (2, SEQ_LEN + 1)), dim=1)
     return items, timestamps
 
 
@@ -69,7 +70,7 @@ def test_output_has_one_vector_per_position(name):
 @pytest.mark.parametrize("name", MODELS)
 def test_model_cannot_see_the_future(name):
     # Causal masking: the output at position t may only depend on items 0..t.
-    # Change the last item (and its timestamp) and every earlier output must stay the same.
+    # Change the last item and now_ts, and every earlier output must stay the same.
     model = MODELS[name]().eval()
     # Causality is about the wiring, not the weights. Re-draw every weight so no branch starts
     # at zero: with ReZero-style init, attention adds nothing at first and the check would be vacuous.

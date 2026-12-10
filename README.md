@@ -59,8 +59,6 @@ A hand-picked test user, scored by v4 on ML-1M. The model never trains on the gr
 
 Each version is runnable independently. Read v1-v10 in order for the full progression, or jump to any version. The terms in the table are defined in [CURRICULUM.md](CURRICULUM.md#terms).
 
-`train_v11.py` is an appendix experiment for Dense All Action loss ([CURRICULUM](CURRICULUM.md#appendix-dense-all-action)). It is useful context, but not part of the official curriculum path.
-
 ## Datasets
 
 | Dataset | Role | Users | Items | Avg len | When used |
@@ -96,6 +94,8 @@ Full-catalog test metrics on ML-20M (dim 256, 8 heads, 100 epochs, seed 42): eve
 | v10 | v9 at 16 blocks | 16 | 0.3472 | 0.2095 |
 | **v7 + v9's recipe** | **SASRec's layer, HSTU's bias and recipe** | **16** | **0.3528** | **0.2128** |
 
+From v7 on, these rows predate `now_ts`: their time gaps run back from each position's own item, not from the moment it predicts ([CURRICULUM v7](CURRICULUM.md#v7-relative-position--time-bias)). The v1.0 benchmark reruns them and reports every row from 8 blocks up over seeds 42-44.
+
 Every row is one seed (42). Measured earlier on v7 and v9 over seeds 42-44, the seed-to-seed spread is about 0.1 points of HR@10, so we treat gaps under about 0.3 points as ties, judged on validation, where models are picked. Models are never picked on test. [CURRICULUM.md](CURRICULUM.md) has the validation numbers and the ablations behind each step.
 
 The main finding: SASRec with HSTU's relative bias and training recipe matches HSTU at 8 blocks and is slightly ahead at 16. HSTU's layer on its own is behind SASRec's (v8 against v7). On ML-20M, HSTU's gains come from its bias, its recipe and depth.
@@ -118,16 +118,16 @@ Published results on the full 26,744-item ML-20M catalog:
 
 All rows use the same leave-one-out split, except for how they order interactions that share a timestamp. Ours and eSASRec's keep the order of the source file. HSTU's preprocessing reorders them, which changes about 25% of the test targets, so the reordered rows aren't directly comparable.
 
-The published models also see more than ours do. Their final models train on the validation item, which our models never see in training, and Zhai et al.'s time bias reads the timestamp of the item being predicted ([PAPERS](PAPERS.md)). Ours don't by default. We measured each once (8 blocks, 100 epochs, seed 42; the "none" row is the `9bb88c6` run above, the others ran at `eae5178`):
+The published models differ from the rows above in two more ways. Their final models train on the validation item, which our models never see in training. And Zhai et al.'s time bias reads the timestamp of the item being predicted ([PAPERS](PAPERS.md)), which the rows above don't; since v1.0.0rc1 ours do too, as `now_ts`. We measured each once (8 blocks, 100 epochs, seed 42; the "none" row is the `9bb88c6` run above, the others ran at `eae5178`, except v7 + recipe with `now_ts` at `88cc443`):
 
 | Change | v9 HR@10 | v7 + recipe HR@10 |
 |--------|----------|-------------------|
-| none (the defaults above) | 0.3411 | 0.3452 |
+| none (the rows above) | 0.3411 | 0.3452 |
 | train on the validation item too | 0.3430 | 0.3491 |
-| time gaps from the predicted item (`--time-bias-from next`) | 0.3685 | not run |
+| time gaps from `now_ts`, the predicted item's time (now the default) | 0.3685 | 0.3733 |
 
 - **Training on the validation item is worth little:** 0.2 points for v9 and 0.4 for v7 + recipe. With it, v7 + recipe at 8 blocks scores 0.3491, against 0.3457 to 0.3468 for eSASRec and the re-run HSTU and FuXi-α.
-- **Reading the predicted item's timestamp is worth a lot:** 2.7 points on test, and 2.6 on validation (0.4051 against 0.3787). In a live system that timestamp is the time of the request, so it suits retrieval. It is opt-in in `train_v7.py` and `train_v9.py`. We haven't checked why it helps this much; [#45](https://github.com/eifuentes/nanoSASRec/issues/45) plans that study before making it the default. Zhai et al.'s rows get this help, and our default rows don't.
+- **Measuring time gaps from `now_ts` is worth a lot on MovieLens:** 2.7 points on test for v9 and 2.8 for v7 + recipe, and 2.6 and 2.8 on validation. A live system passes the time of the request; MovieLens has none, so evaluation passes the held-out item's own timestamp, which is more exact than a live system gets. Of v9's 2.7 points, 1.2 come from ratings saved in the same second as the one before, a MovieLens quirk ([CURRICULUM v7](CURRICULUM.md#v7-relative-position--time-bias) breaks it down). Zhai et al.'s rows get this help too.
 
 One difference runs the other way. When ranking, ours and eSASRec's leave out every item in the user's history; HSTU's leaves out only the items in the model's 200-item input window. With HSTU's filter, our 8-block v9 and v7 + recipe score 0.3 points of HR@10 lower (0.3381 and 0.3423), so against Zhai et al.'s rows our filter is worth about that much.
 
@@ -161,7 +161,7 @@ uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20
 REMOTE_GPU_TYPE=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16 --num-negatives 512"
 ```
 
-Jobs run on an A10 (24 GB) unless `REMOTE_GPU_TYPE` names another [Modal GPU](https://modal.com/docs/guide/gpu). An A10 fits every version up to 16 blocks with 256 negatives. `--cmd` must pass `--dataset`. The data is prepared with `data.py`'s default split; `--split train-test` or `--split train` before `--cmd` picks another. `bash sweep.sh` launches every ML-20M benchmark run this way.
+Jobs run on an A10 (24 GB) unless `REMOTE_GPU_TYPE` names another [Modal GPU](https://modal.com/docs/guide/gpu). An A10 fits every version up to 16 blocks with 256 negatives. `--cmd` must pass `--dataset`. The data is prepared with `data.py`'s default split; `--split train-test` or `--split train` before `--cmd` picks another. `bash sweep.sh` launches every run behind the README and CURRICULUM numbers this way (`--dry-run` lists them). Each log starts with the commit it ran (`git: <sha>`, ending in `-dirty` if the code had uncommitted changes).
 
 You can also use a regular GPU VM from providers like [Lambda](https://lambda.ai/instances), [Lightning AI](https://lightning.ai/), or any cloud where `uv sync` can run. This project is not sponsored. [DETAILS.md](DETAILS.md#remote-training-on-modal) has tips for running several Modal jobs at once.
 

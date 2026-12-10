@@ -1,9 +1,103 @@
 #!/usr/bin/env bash
-# sweep.sh - Launch the ML-20M benchmark runs (and v4 on ML-1M) on Modal
+# sweep.sh - Launch the runs behind the README and CURRICULUM numbers on Modal (ML-20M, and v4 on ML-1M)
 #
-# Usage: bash sweep.sh            # launch every run
-#        bash sweep.sh --from 2   # start at run 2 (1-based), e.g. after launching run 1 alone as a warm-up
+# Usage: bash sweep.sh                # launch every run
+#        bash sweep.sh --new          # only the runs added in v1.0; the rest carry over from v0.4.0
+#        bash sweep.sh --dry-run      # print the numbered list instead of launching
+#        bash sweep.sh --from 2       # start at run 2 (1-based), e.g. after launching run 1 alone as a warm-up
+#
+# The flags combine, e.g. 'bash sweep.sh --new --dry-run'.
 set -euo pipefail
+
+NEW_ONLY=false
+DRY_RUN=false
+START=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --new) NEW_ONLY=true; shift ;;
+        --dry-run) DRY_RUN=true; shift ;;
+        --from) START=$(( ${2:?--from needs a run number} - 1 )); shift 2 ;;
+        *) echo "unknown option: $1" >&2; exit 1 ;;
+    esac
+done
+
+# Every run writes to one checkpoint folder per release, so a rerun after a code change can't resume
+# a run from older code (DETAILS.md, Checkpoints)
+CKPT="--checkpoint-dir checkpoints/v1.0.0"
+V5_BASE="python -u train_v4.py --dataset ml-20m --dim 256 --heads 8 --batch-size 128 --num-negatives 256"
+V5="$V5_BASE $CKPT"
+# The 3-epoch runs get their own folder: the run folder ignores --epochs, so they would otherwise share
+# one with the 100-epoch 8-block run
+V5_SHORT="$V5_BASE --blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpoints/v1.0.0/v5-3-epochs"
+V5_AUTHORS="--attention-block-residual-from normed --attention-block-kv-from input"
+V9_LOSS="--negatives position --temperature 0.05 --l2-norm"
+
+# Added in v1.0. Every row from 8 blocks up gets seeds 42-44 to show the spread. v7+ read now_ts
+# (CURRICULUM v7), so all their runs are new; v5 and v6 add seeds 43 and 44.
+# The longest runs go first, so they start earliest. Launch run 1 alone first and let it finish
+# preprocessing (it fills the data volume), then run 'bash sweep.sh --new --from 2'.
+NEW=()
+for SEED in 42 43 44; do
+    NEW+=(
+        "python -u train_v9.py --dataset ml-20m --blocks 16 --seed $SEED $CKPT"
+        "python -u train_v7.py --dataset ml-20m --blocks 16 $V9_LOSS --seed $SEED $CKPT"
+    )
+done
+for SEED in 42 43 44; do
+    NEW+=(
+        "python -u train_v7.py --dataset ml-20m --seed $SEED $CKPT"
+        "python -u train_v8.py --dataset ml-20m --seed $SEED $CKPT"
+        "python -u train_v9.py --dataset ml-20m --seed $SEED $CKPT"
+        "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed $SEED $CKPT"
+    )
+done
+for SEED in 43 44; do
+    NEW+=(
+        "$V5 --blocks 16 --epochs 100 --seed $SEED"
+        "$V5 --blocks 8 --epochs 100 --seed $SEED"
+        "python -u train_v6.py --dataset ml-20m --seed $SEED $CKPT"
+    )
+done
+NEW+=(
+    # v10's 4 blocks, one seed
+    "python -u train_v9.py --dataset ml-20m --blocks 4 $CKPT"
+    # CURRICULUM v7: what each piece of the bias is worth
+    "python -u train_v7.py --dataset ml-20m --rel-time-bias none $CKPT"
+    "python -u train_v7.py --dataset ml-20m --rel-pos-bias none $CKPT"
+    "python -u train_v7.py --dataset ml-20m --no-abs-pos-emb $CKPT"
+)
+
+# Carried over from v0.4.0, seed 42. v4-v6 don't use time, and their code gives the same results
+# as at the v0.4.0 runs' commit, so these weren't rerun for v1.0.
+CARRIED=(
+    "python -u train_v6.py --dataset ml-20m $CKPT"
+    # v5 (train_v5.sh): depth for both wirings, then which wire collapses the authors' block
+    "$V5 --blocks 16 --epochs 100"
+    "$V5 --blocks 8 --epochs 100"
+    "$V5 --blocks 4 --epochs 100"
+    "$V5 --blocks 2 --epochs 100"
+    "$V5 --blocks 16 --epochs 50 --eval-every 10 $V5_AUTHORS"
+    "$V5 --blocks 8 --epochs 50 --eval-every 10 $V5_AUTHORS"
+    "$V5 --blocks 4 --epochs 50 --eval-every 10 $V5_AUTHORS"
+    "$V5 --blocks 2 --epochs 50 --eval-every 10 $V5_AUTHORS"
+    "$V5_SHORT"
+    "$V5_SHORT --attention-block-residual-from normed"
+    "$V5_SHORT --attention-block-kv-from input"
+    # v4: ML-1M baseline
+    "python -u train_v4.py --dataset ml-1m $CKPT"
+)
+
+COMMANDS=("${NEW[@]}")
+if [[ "$NEW_ONLY" == false ]]; then
+    COMMANDS+=("${CARRIED[@]}")
+fi
+
+if [[ "$DRY_RUN" == true ]]; then
+    for i in "${!COMMANDS[@]}"; do
+        (( i >= START )) && echo "$(( i + 1 )). ${COMMANDS[$i]}"
+    done
+    exit 0
+fi
 
 LOG_DIR="logs/sweep"
 mkdir -p "$LOG_DIR"
@@ -11,60 +105,10 @@ LOG_FILE="$LOG_DIR/sweep_$(date +%Y%m%d_%H%M%S).log"
 echo "Sweep launched at $(date)" | tee "$LOG_FILE"
 echo "" | tee -a "$LOG_FILE"
 
-V5="python -u train_v4.py --dataset ml-20m --dim 256 --heads 8 --batch-size 128 --num-negatives 256"
-V5_SHORT="--blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpoints/v5-3-epochs"
-V5_AUTHORS="--attention-block-residual-from normed --attention-block-kv-from input"
-V9_LOSS="--negatives position --temperature 0.05 --l2-norm"
-
-# Each run goes to Modal's default GPU, an A10 (24 GB), unless it starts with "<gpu>|".
-declare -a COMMANDS=(
-    # The longest runs go first, so they start earliest. Launch this one alone first and let it
-    # finish preprocessing (it fills the data volume), then run 'bash sweep.sh --from 2'.
-    "python -u train_v9.py --dataset ml-20m"
-    # v10's 16 blocks, and v7 at 16 blocks with v9's loss. The README's numbers ran on an A100 80GB
-    # ("A100-80GB|..."), before the loss skipped padded positions; they now fit on an A10.
-    "python -u train_v9.py --dataset ml-20m --blocks 16"
-    "python -u train_v7.py --dataset ml-20m --blocks 16 $V9_LOSS"
-    # v6-v8, and v10's 4 blocks, 100 epochs each
-    "python -u train_v6.py --dataset ml-20m"
-    "python -u train_v7.py --dataset ml-20m"
-    "python -u train_v8.py --dataset ml-20m"
-    "python -u train_v9.py --dataset ml-20m --blocks 4"
-    # v9/v10's comparison: v7 trained with v9's loss
-    "python -u train_v7.py --dataset ml-20m $V9_LOSS"
-    # Appendix: v8 with the Dense All Action loss
-    "python -u train_v11.py --dataset ml-20m"
-    # v5 (train_v5.sh): which wire collapses the authors' block, then depth for both wirings.
-    # The README's 100-epoch rows re-run the pre-LN commands with --epochs 100 once they finish.
-    "$V5 $V5_SHORT"
-    "$V5 $V5_SHORT --attention-block-residual-from normed"
-    "$V5 $V5_SHORT --attention-block-kv-from input"
-    "$V5 --blocks 16 --epochs 50 --eval-every 10"
-    "$V5 --blocks 16 --epochs 50 --eval-every 10 $V5_AUTHORS"
-    "$V5 --blocks 8 --epochs 50 --eval-every 10"
-    "$V5 --blocks 8 --epochs 50 --eval-every 10 $V5_AUTHORS"
-    "$V5 --blocks 4 --epochs 50 --eval-every 10"
-    "$V5 --blocks 4 --epochs 50 --eval-every 10 $V5_AUTHORS"
-    "$V5 --blocks 2 --epochs 50 --eval-every 10"
-    "$V5 --blocks 2 --epochs 50 --eval-every 10 $V5_AUTHORS"
-    # v4: ML-1M baseline
-    "python -u train_v4.py --dataset ml-1m"
-)
-
-START=0
-if [[ "${1:-}" == "--from" ]]; then
-    START=$(( ${2:?--from needs a run number} - 1 ))
-fi
-
-for entry in "${COMMANDS[@]:START}"; do
-    gpu="A10"
-    cmd="$entry"
-    if [[ "$entry" == *"|"* ]]; then
-        gpu="${entry%%|*}"
-        cmd="${entry#*|}"
-    fi
-    echo "Launching on $gpu: $cmd" | tee -a "$LOG_FILE"
-    REMOTE_GPU_TYPE="$gpu" uv run modal run --detach remote.py --cmd "$cmd" 2>&1 | tee -a "$LOG_FILE"
+# Each run goes to Modal's default GPU, an A10 (24 GB), which fits every run here
+for cmd in "${COMMANDS[@]:START}"; do
+    echo "Launching: $cmd" | tee -a "$LOG_FILE"
+    uv run modal run --detach remote.py --cmd "$cmd" 2>&1 | tee -a "$LOG_FILE"
     echo "---" | tee -a "$LOG_FILE"
 done
 

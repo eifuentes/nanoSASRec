@@ -1,6 +1,6 @@
 # nanoSASRec Walkthrough
 
-A walkthrough of v1 to v10, plus an appendix on Dense All Action (v11). Each version builds on the one before and has a **Run** command that reproduces it and a **Takeaway**: what changed, the results, and what we learned. v1-v3 also show the full training output. v1-v4 train on MovieLens 1M and run on a laptop; v5-v10 train on MovieLens 20M on one GPU. Set `--device` to `cpu`, `mps` or `cuda` for your hardware.
+A walkthrough of v1 to v10, plus an appendix on Dense All Action (v11), an earlier experiment kept for context. Each version builds on the one before and has a **Run** command that reproduces it and a **Takeaway**: what changed, the results, and what we learned. v1-v3 also show the full training output. v1-v4 train on MovieLens 1M and run on a laptop; v5-v10 train on MovieLens 20M on one GPU. Set `--device` to `cpu`, `mps` or `cuda` for your hardware.
 
 ## Terms
 
@@ -499,7 +499,7 @@ timestamps:  7:00:00   7:00:40   7:01:10   now_ts
 
 In training, each position's "now" is the next item's timestamp, so a batch's timestamps are simply those of the whole sequence. In a live system, `now_ts` is the time of the request. MovieLens has no request log, so evaluation passes the held-out item's own timestamp. That is more exact than a live system gets: it knows when the request arrived, not when the user will act on the answer.
 
-**What "now" is worth, and how much of that is MovieLens.** Before this became the only mode, we trained v9 (HSTU) and v7 with v9's recipe both ways at 8 blocks: without a "now" (gaps from each position's own item, `ts[i] - ts[j]`) and with it. Then we grouped users by how long after their last input item they rated the held-out one ([#45](https://github.com/eifuentes/nanoSASRec/issues/45) has every table). Test HR@10 for v9:
+**What "now" is worth, and how much of that is MovieLens.** Before this became the only mode, we trained v9 (HSTU) and v7 with v9's recipe both ways at 8 blocks: without a "now" (gaps from each position's own item, `ts[i] - ts[j]`) and with it. Then we grouped users by how long after their last input item they rated the held-out one ([this issue](https://github.com/eifuentes/nanoSASRec/issues/45) has every table). Test HR@10 for v9:
 
 | Time since the last item | Users | Without "now" | With "now" | Gain (points) |
 |--------------------------|-------|---------------|------------|---------------|
@@ -531,7 +531,7 @@ Two lessons for your own data. Train on the time you will have when serving: log
 - **Time does most of the work.** Time alone ties both together (0.3762 against 0.3777), and position alone is clearly behind (0.3713), as Guo et al. (2024) report.
 - **Absolute positions probably help on top** (+0.35 points, one seed, just over our 0.3-point noise), so v7 keeps them.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):**
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
 
 | Config | Test HR@10 | Test NDCG@10 |
 |--------|------------|--------------|
@@ -565,7 +565,7 @@ Three things change from SASRec's block:
 
 v8 keeps v7's loss. Along with the block come HSTU's input (item embeddings × sqrt(d), forward positions), init and bias layout (one bias per layer, shared by its heads, where v7 has one per head, shared by all blocks). The tables below test most of these one at a time; forward against reversed positions isn't tested, since under left padding they are the same table with its rows relabeled (v4).
 
-**The details.** v8 follows the setup behind the paper's ML-20M results, including details the paper's text doesn't spell out. Each detail below has a flag that switches it to an alternative. These ablations (validation, 8 blocks, seed 42, commit `227780d`) trained with 512 negatives per user, before the switch to 256; v8 itself scored 0.3769 at epoch 70.
+**The details.** v8 follows the setup behind the paper's ML-20M results, including details the paper's text doesn't spell out. Each detail below has a flag that switches it to an alternative. These ablations (validation, 8 blocks, seed 42, commit `227780d`) trained with 512 negatives per user, before the switch to 256, and measured time gaps without a "now"; v8 itself scored 0.3769 at epoch 70.
 
 | Detail | HSTU (v8 default) | Flag | Validation HR@10 | Change |
 |--------|--------------------------|------|------------------|--------|
@@ -607,7 +607,7 @@ Dividing by n was expected to do nothing: n is the padded sequence length, a con
 
 HSTU trains with AdamW and no weight decay, which is the same as our Adam.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):**
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
 
 | Config | Test HR@10 | Test NDCG@10 |
 |--------|------------|--------------|
@@ -633,7 +633,7 @@ With the same loss, HSTU's layer is 0.7 points behind SASRec's block on test and
 
 HSTU's ML-20M setup uses 128 negatives. v9 uses 256, eSASRec's number, which did better (below).
 
-**How many negatives, and does the recipe help?** Validation HR@10 at epoch 50, 8 blocks, seed 42. The model code is the same in every run (commits `227780d`, `2ad5293` and `eb9f661`).
+**How many negatives, and does the recipe help?** Validation HR@10 at epoch 50, 8 blocks, seed 42. The model code is the same in every run (commits `227780d`, `2ad5293` and `eb9f661`), and time gaps are measured without a "now".
 
 | Loss | 128 per position | 256 per position | 512 per position | 512 per user |
 |------|------------------|------------------|------------------|--------------|
@@ -648,7 +648,7 @@ HSTU's ML-20M setup uses 128 negatives. v9 uses 256, eSASRec's number, which did
 
 **v8's best details don't carry over.** Under the recipe (128 per position, epoch 70), SwishLayerNorm φ1 adds 0.06 points and learned LayerNorm scales cost 0.20, against +0.47 and +0.26 under v8's loss. So v9 keeps HSTU's SiLU and plain LayerNorms.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):**
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
 
 | Config | Test HR@10 | Test NDCG@10 |
 |--------|------------|--------------|
@@ -670,7 +670,7 @@ v10 runs v9 at 4, 8 and 16 blocks, the way v5 does for SASRec. HSTU's ML-20M set
 
 To see whether depth helps HSTU's layer in particular, v7 also runs with v9's recipe at 8 and 16 blocks: `uv run python train_v7.py --device cuda --negatives position --temperature 0.05 --l2-norm`, adding `--blocks 16` for 16.
 
-**Results on ML-20M (dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):**
+**Results on ML-20M (dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
 
 Test HR@10 / NDCG@10:
 
@@ -696,6 +696,8 @@ The 4- and 16-block v9 runs started at an earlier commit with the same model and
 `uv run python train_v11.py --device cuda`
 
 ### Takeaway
+
+This appendix is a record, not part of the curriculum path: its numbers come from v0.4.0, before time gaps were measured from `now_ts`, and it isn't rerun.
 
 **Why try it.** PinnerFormer (Pancha et al. 2022) introduced Dense All Action at Pinterest, and the HSTU paper discusses it. It trains each position on several future items at once, which gives more training signal per sequence.
 

@@ -188,7 +188,7 @@ Estimate batches per epoch: 47
 
 ### Takeaway
 
-**What we changed.** Only the loss function. The model is identical to v1: same SelfAttention, same AttentionBlock, same SASRec. The diff is in three places: `sample_batch` returns negatives shared by all of a user's positions, shape (batch, num_negs), instead of one per position, shape (batch, seq_len); scoring uses a matmul to score every position against every negative; and BCE is replaced with sampled softmax.
+**What we changed.** Only the loss function. The model is identical to v1: same SelfAttention, same AttentionBlock, same SASRec. The diff is in three places: `sample_batch` returns negatives shared by all of a user's positions, shape (batch, num_negs), instead of one per position, shape (batch, seq_len), and draws them with NumPy, with replacement; scoring uses a matmul to score every position against every negative; and BCE is replaced with sampled softmax.
 
 **What sampled softmax does differently.** Instead of a separate yes/no question for each candidate (BCE), sampled softmax asks "which of these 257 items is the correct next one?" The positive competes directly against 256 negatives in one softmax. The probabilities must sum to 1, so the model can't say yes to everything: pushing one item up pushes the others down.
 
@@ -532,22 +532,22 @@ v7 with v9's recipe gains about the same, 2.8 points: 0.3452 to 0.3733. On valid
 
 Two lessons for your own data. Train on the time you will have when serving: log the request time and use it as `now_ts`, because a model trained on exact times and given a slightly wrong one did no better than a model with no "now" at all. And read our time-aware numbers (v7 onward) with this in mind: of the 2.7 points "now" adds on the MovieLens test set, 1.2 come from same-second ratings and 0.6 more need a time accurate to seconds.
 
-**Same-second ratings also come in movie-ID order.** MovieLens-20M's ratings file lists each user's ratings by movie ID, and `data.py` keeps the file's order for ratings with the same timestamp, as eSASRec's shared split does. So inside a same-second group, the next movie always has a higher ID than the one before it: in all 4.1 million such pairs in training, and for the held-out movie of every one of the 20.6% of users in the first row of the table above. Nothing the user did put them in that order; the file did. The models learn it anyway. We scored the release models again with only that order changed (test HR@10, 8 blocks, seed 42; [the study](⟨TIEISSUE⟩)):
+**Same-second ratings also come in movie-ID order.** MovieLens-20M's ratings file lists each user's ratings by movie ID, and `data.py` keeps the file's order for ratings with the same timestamp, as eSASRec's shared split does. So inside a same-second group, the next movie always has a higher ID than the one before it: in all 4.1 million such pairs in training, and for the held-out movie of every one of the 20.6% of users in the first row of the table above. Nothing the user did put them in that order; the file did. The models learn it anyway. We scored the release models again with only that order changed (test HR@10, 8 blocks, seed 42; [the study](https://github.com/eifuentes/nanoSASRec/issues/51)):
 
-| Test HR@10 | v9 | v7 + v9's recipe |
-|------------|----|------------------|
-| All users, the split as it is | 0.3671 | 0.3713 |
-| Users whose last two ratings share a second (20.6%) | 0.6376 | 0.6349 |
-| The same users, with those two movies swapped | 0.3264 | 0.3235 |
-| Everyone else (79.4%) | 0.2969 | 0.3030 |
-| All users, each user's last same-second group in random order | 0.3224 | 0.3273 |
+| Test HR@10 | v9 | v7 + v9's recipe | v6 (reads no time) |
+|------------|----|------------------|--------------------|
+| All users, the split as it is | 0.3671 | 0.3713 | 0.3247 |
+| Users whose last two ratings share a second (20.6%) | 0.6376 | 0.6349 | 0.5551 |
+| The same users, with those two movies swapped | 0.3264 | 0.3235 | 0.4359 |
+| Everyone else (79.4%) | 0.2969 | 0.3030 | 0.2650 |
+| All users, each user's last same-second group in random order | 0.3224 | 0.3273 | 0.3074 |
 
-Swapping the two movies changes no timestamp and no time gap, yet those users' hit rate halves, to about the level of everyone else. These models were trained on the ordered data, so the swap also misleads them: the drop overstates what the order is worth to a model trained without it.
+Swapping the two movies changes no timestamp and no time gap, yet for the time-aware models those users' hit rate halves, to about the level of everyone else. v6 leans on the order too, less: it can see that the IDs in a batch of ratings rise, but not that the next rating shares their second. These models were trained on the ordered data, so the swap also misleads them: the drop overstates what the order is worth to a model trained without it.
 
 What follows from this:
 
 - **The same-second gain above is partly this order**, not only knowing that two ratings were saved together.
-- **Every ML-20M number on a split that keeps file order carries it**, ours and eSASRec's, and the time-aware ones most, because a gap of 0 is what tells the model it is inside such a group.
+- **Every ML-20M number on a split that keeps file order carries it**, ours and eSASRec's, from v5 on, and the time-aware ones most, because a gap of 0 is what tells the model it is inside such a group.
 - **HSTU's own preprocessing doesn't keep the order of ties**, which is one reason its published numbers sit below ours ([README](README.md#how-these-compare-with-published-results)).
 - **SASRec's lead over HSTU doesn't come from it.** v7 with the recipe is ahead of v9 among everyone else (0.6 points) and with the groups shuffled (0.5), and level with it among the same-second users.
 - **For your own data:** check what order events with the same timestamp arrive in. If the order carries something a live system wouldn't have, shuffle them before splitting.

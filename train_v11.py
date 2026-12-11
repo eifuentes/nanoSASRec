@@ -5,8 +5,8 @@ Changes the training signal: instead of each position predicting only the
 next item, every position predicts the next K items (--horizon, default 10).
 This gives denser supervision per sequence without changing the model.
 
-Inspired by PinnerFormer (Pancha et al., KDD 2022) and discussed
-in the HSTU paper (Zhai et al., ICML 2024).
+A simpler variant of PinnerFormer's dense all action loss (Pancha et al., KDD 2022), which
+predicts one randomly chosen action from the user's next 28 days.
 
 Built on v8: same model and loss settings (256 negatives per user, temperature 1, no L2), so
 the target is the only change. Evaluation is unchanged too: the last position predicts the

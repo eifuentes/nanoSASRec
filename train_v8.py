@@ -12,9 +12,9 @@ relative bias idea and v7's loss:
       and relative bias (one value per distance, log128 time buckets, per layer, shared
       across heads)
 
-Each detail that mattered has a flag that switches it off, so it can be tested on its own
-(CURRICULUM v8, which also lists the ones that didn't). One choice stays nanoSASRec's: the
-model ends in a LayerNorm until v9.
+Six details have a flag that switches them to an alternative, so each can be tested on its own
+(CURRICULUM v8, which also lists four more that made no difference and have no flag). One choice
+stays nanoSASRec's: the model ends in a LayerNorm until v9.
 
 Run: `uv run python train_v8.py --device cuda`
 

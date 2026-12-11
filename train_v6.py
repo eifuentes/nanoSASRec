@@ -3,9 +3,9 @@ train_v6.py - SASRec + gated residuals (ReZero) for depth
 
 Adds a gate on each residual branch to make deeper models worthwhile.
 v5 showed depth helps, with diminishing returns.
-The gate implemented so far is ReZero: one learned scalar per sublayer that starts at 0,
-so each block starts as identity and the model learns how much each block should
-contribute to the residual stream. --residual-gate picks the gate (CURRICULUM v6).
+The gate is ReZero: one learned scalar per sublayer that starts at 0, so each block starts
+as identity and the model learns how much each block should contribute to the residual
+stream. --residual-gate none turns it off, which is v5's block (CURRICULUM v6).
 
 v6 is the first version to import the shared sasrec/ package; v1-v4 are single files. Two other
 things change from v5: CUDA matrix multiplies run in TF32 (--no-tf32 turns it off), and only the
@@ -64,9 +64,9 @@ def main():
         "--residual-gate",
         type=str,
         default="rezero",
-        choices=["none", "rezero", "ligr"],
+        choices=["none", "rezero"],
         help="What scales each sublayer's output before the residual add (CURRICULUM v6). none: plain pre-LN as "
-        "in v5. rezero: one learned scalar per sublayer, starting at 0. ligr: not implemented yet (issue #42)",
+        "in v5. rezero: one learned scalar per sublayer, starting at 0",
     )
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
     parser.add_argument("--epochs", type=int, default=100, help="Number of epochs for training")

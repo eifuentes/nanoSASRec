@@ -26,7 +26,7 @@ table reports, never to pick anything.
 
 Run (point it at two run directories that sasrec/checkpoint.py made):
     uv run python compare.py checkpoints/train_v9-ml-20m-seed42-1a2b3c4d \\
-        checkpoints/train_v7-ml-20m-seed42-5e6f7a8b --seed-std 0.1 --device cuda
+        checkpoints/train_v7-ml-20m-seed42-5e6f7a8b --seed-std 0.08 0.08 --device cuda
 or on Modal, where the checkpoint volume is mounted at checkpoints/:
     uv run modal run --detach remote.py --cmd "python -u compare.py RUN_A RUN_B --dataset ml-20m"
 """
@@ -46,7 +46,8 @@ from sasrec.evaluate import hit_and_ndcg, rank_held_out
 from sasrec.model import HSTU, SASRec
 
 METRICS = ("HR", "NDCG")
-Z_95 = 1.96  # a normal variable is within 1.96 standard deviations of its mean 95% of the time
+STDS = 2  # a gap counts when it is more than 2 standard deviations of its noise from zero
+Z_95 = 1.96  # exactly 95% of a normal variable lies within 1.96 standard deviations (bootstrap check)
 
 
 def build_model(script: str, args: argparse.Namespace, num_items: int) -> torch.nn.Module:
@@ -115,9 +116,9 @@ def bootstrap_interval(a: Sequence[float], b: Sequence[float], resamples: int, s
 
 
 def verdict(gap: float, test_se: float, seed_std: float) -> Tuple[float, str]:
-    """The std of a gap between two single runs, and "A ahead", "B ahead" or "tie" at 2 of them."""
+    """The std of a gap between two single runs, and "A ahead", "B ahead" or "tie" at STDS of them."""
     total = math.sqrt(test_se**2 + 2 * seed_std**2)
-    if abs(gap) <= 2 * total:
+    if abs(gap) <= STDS * total:
         return total, "tie"
     return total, "A ahead" if gap > 0 else "B ahead"
 
@@ -179,21 +180,25 @@ def main():
     print(f"\nA: {args.run_a}\nB: {args.run_b}")
     for mode in modes:
         print(f"\n{'Validation' if mode == 'valid' else 'Test'} ({len(per[0][mode][0]):,} users)")
-        print(f"  {'':<8} {'A':>7} {'B':>7} {'A - B':>7} {'test SE':>8} {'seed':>6} {'gap std':>8}  95% interval     ")
+        print(f"  {'':<8} {'A':>7} {'B':>7} {'A - B':>7} {'test SE':>8} {'seed':>6} {'gap std':>8}  gap +- 2 std    ")
         for i, metric in enumerate(METRICS):
             a, b = per[0][mode][i], per[1][mode][i]
             gap, test_se = paired_gap(a, b)
             seed_std = args.seed_std[i] / 100
             total, call = verdict(gap, test_se, seed_std)
-            low, high = gap - Z_95 * total, gap + Z_95 * total
+            low, high = gap - STDS * total, gap + STDS * total  # leaves out 0 exactly when a run is ahead
             row = f"  {metric + '@' + str(args.topk):<8} {100 * np.mean(a):7.2f} {100 * np.mean(b):7.2f} {100 * gap:+7.2f}"
             row += f" {100 * test_se:8.2f} {100 * seed_std:6.2f} {100 * total:8.2f}  [{100 * low:+.2f}, {100 * high:+.2f}]  {call}"
             print(row)
             if args.bootstrap:
-                # test-set noise only, from the formula and from resampling users: they should agree
+                # 95% interval from test-set noise only, by the formula and by resampling users:
+                # they should agree
                 low, high = gap - Z_95 * test_se, gap + Z_95 * test_se
                 boot_low, boot_high = bootstrap_interval(a, b, args.bootstrap)
-                print(f"  {'':<8} test-set noise only: formula [{100 * low:+.2f}, {100 * high:+.2f}],", end=" ")
+                print(
+                    f"  {'':<8} 95% interval, test-set noise only: formula [{100 * low:+.2f}, {100 * high:+.2f}],",
+                    end=" ",
+                )
                 print(f"bootstrap [{100 * boot_low:+.2f}, {100 * boot_high:+.2f}]")
     if not any(args.seed_std):
         print("\nWith --seed-std 0 0 only test-set noise counts; pass the std over seeds to add training noise.")

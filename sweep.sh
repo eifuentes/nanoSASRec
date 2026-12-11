@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# sweep.sh - Launch the runs behind the README and CURRICULUM numbers on Modal (ML-20M, and v4 on ML-1M)
+# sweep.sh - Launch the runs behind the README benchmark table and CURRICULUM's results tables on Modal
+# (ML-20M, and v4 on ML-1M). Older ablations that cite their own commit, v1-v3 and the v11 appendix aren't here.
 #
 # Usage: bash sweep.sh                # launch every run
 #        bash sweep.sh --new          # only the runs added in v1.0; the rest carry over from v0.4.0
@@ -62,11 +63,13 @@ NEW=(
 # as at the v0.4.0 runs' commit, so these weren't rerun for v1.0.
 CARRIED=(
     "python -u train_v6.py --dataset ml-20m $CKPT"
-    # v5 (train_v5.sh): depth for both wirings, then which wire collapses the authors' block
-    "$V5 --blocks 16 --epochs 100"
-    "$V5 --blocks 8 --epochs 100"
-    "$V5 --blocks 4 --epochs 100"
-    "$V5 --blocks 2 --epochs 100"
+    # v5 (train_v5.sh): depth for both wirings, then which wire collapses the authors' block.
+    # pre-LN goes straight to 100 epochs here; its 50-epoch test numbers in CURRICULUM v5 come
+    # from train_v5.sh
+    "$V5 --blocks 16 --epochs 100 --eval-every 10"
+    "$V5 --blocks 8 --epochs 100 --eval-every 10"
+    "$V5 --blocks 4 --epochs 100 --eval-every 10"
+    "$V5 --blocks 2 --epochs 100 --eval-every 10"
     "$V5 --blocks 16 --epochs 50 --eval-every 10 $V5_AUTHORS"
     "$V5 --blocks 8 --epochs 50 --eval-every 10 $V5_AUTHORS"
     "$V5 --blocks 4 --epochs 50 --eval-every 10 $V5_AUTHORS"
@@ -96,7 +99,7 @@ LOG_FILE="$LOG_DIR/sweep_$(date +%Y%m%d_%H%M%S).log"
 echo "Sweep launched at $(date)" | tee "$LOG_FILE"
 echo "" | tee -a "$LOG_FILE"
 
-# Each run goes to Modal's default GPU, an A10 (24 GB), which fits every run here
+# Each run goes to remote.py's default GPU, an A10 (24 GB), which fits every run here
 for cmd in "${COMMANDS[@]:START}"; do
     echo "Launching: $cmd" | tee -a "$LOG_FILE"
     uv run modal run --detach remote.py --cmd "$cmd" 2>&1 | tee -a "$LOG_FILE"

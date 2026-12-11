@@ -31,8 +31,8 @@ MODELS = {
     ),
     # v8: the HSTU layer
     "hstu": lambda: HSTU(NUM_ITEMS, MAX_LEN, **SIZE),
-    # v8 with every remaining flag switched back to nanoSASRec v0.3's HSTU
-    "hstu_v0.3_details": lambda: HSTU(
+    # v8 with every detail switched to its alternative (CURRICULUM v8)
+    "hstu_every_alternative": lambda: HSTU(
         NUM_ITEMS,
         MAX_LEN,
         **SIZE,
@@ -69,8 +69,9 @@ def test_output_has_one_vector_per_position(name):
 
 @pytest.mark.parametrize("name", MODELS)
 def test_model_cannot_see_the_future(name):
-    # Causal masking: the output at position t may only depend on items 0..t.
-    # Change the last item and now_ts, and every earlier output must stay the same.
+    # Causal masking: the output at position k may only depend on items 0..k and on timestamps
+    # 0..k+1 (position k measures its time gaps from ts[k+1], its "now"). Change everything
+    # after that, for every k, and the outputs up to k must stay the same.
     model = MODELS[name]().eval()
     # Causality is about the wiring, not the weights. Re-draw every weight so no branch starts
     # at zero: with ReZero-style init, attention adds nothing at first and the check would be vacuous.
@@ -78,14 +79,25 @@ def test_model_cannot_see_the_future(name):
     for p in model.parameters():
         p.data.normal_(0, 0.5)
     items, timestamps = _inputs()
-    changed_items, changed_timestamps = items.clone(), timestamps.clone()
-    changed_items[:, -1] = items[:, -1] % NUM_ITEMS + 1  # a different valid item id
-    changed_timestamps[:, -1] += 12_345
     with torch.no_grad():
         out = model(items, timestamps)
-        changed = model(changed_items, changed_timestamps)
-    assert torch.allclose(out[:, :-1], changed[:, :-1], atol=1e-6)
-    assert not torch.allclose(out[:, -1], changed[:, -1])  # the last position does see it
+        for k in range(SEQ_LEN - 1):
+            changed_items, changed_timestamps = items.clone(), timestamps.clone()
+            later = changed_items[:, k + 1 :]
+            changed_items[:, k + 1 :] = torch.where(later != 0, later % NUM_ITEMS + 1, later)  # other valid ids
+            changed_timestamps[:, k + 2 :] += 12_345
+            changed = model(changed_items, changed_timestamps)
+            assert torch.allclose(out[:, : k + 1], changed[:, : k + 1], atol=1e-6), k
+            assert not torch.allclose(out[:, k + 1 :], changed[:, k + 1 :]), k  # later positions do see it
+
+
+@pytest.mark.parametrize("name", ["sasrec_relbias", "hstu"])
+def test_a_model_with_a_time_bias_refuses_to_run_without_timestamps(name):
+    # Leaving the timestamps out would drop the time bias silently and give different scores
+    model = MODELS[name]().eval()
+    items, _ = _inputs()
+    with pytest.raises(ValueError, match="needs timestamps"):
+        model(items)
 
 
 def test_rezero_gate_starts_every_block_as_a_pass_through():
@@ -95,11 +107,6 @@ def test_rezero_gate_starts_every_block_as_a_pass_through():
     mask = torch.triu(torch.ones(SEQ_LEN, SEQ_LEN), diagonal=1).bool()
     with torch.no_grad():
         assert torch.equal(block(x, mask), x)
-
-
-def test_ligr_gate_is_not_implemented_yet():
-    with pytest.raises(NotImplementedError, match="#42"):
-        AttentionBlock(dropout_rate=0.0, embedding_dim=16, num_heads=2, residual_gate="ligr")
 
 
 # train_v4.py's two wiring flags (CURRICULUM v4 and v5). Each entry is (residual_from, kv_from).
@@ -135,7 +142,7 @@ def test_v4_block_follows_its_wiring_written_out(wiring):
 
 
 def test_v4_authors_code_matches_the_sasrec_reference_code():
-    # The SASRec authors' block (kang205/SASRec model.py and modules.py; RecTools' SASRecTransformerLayer):
+    # The block in the SASRec authors' released code (Kang & McAuley 2018), written out:
     #   q = LayerNorm(x); x = q + Attention(queries=q, keys=x, values=x); f = LayerNorm(x); x = f + FFN(f)
     block, x, mask = _v4_block("authors-code")
     with torch.no_grad():

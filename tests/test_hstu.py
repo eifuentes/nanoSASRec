@@ -38,9 +38,7 @@ def test_layer_matches_the_reference_hstu_layer():
     bias = RelativeAttentionBias(
         max_seq_len=seq_len + 1, num_heads=heads, position_bias="per-distance", time_bias="none", per_head=False
     )
-    layer = HSTULayer(
-        embedding_dim=dim, num_heads=heads, dropout_rate=0.0, max_seq_len=seq_len + 1, relative_bias=bias
-    ).eval()
+    layer = HSTULayer(embedding_dim=dim, num_heads=heads, dropout_rate=0.0, relative_bias=bias).eval()
     for p in layer.parameters():
         p.data.normal_(0, 0.5)  # make every term matter
     x = torch.randn(2, seq_len, dim)

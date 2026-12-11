@@ -29,7 +29,7 @@ def test_batch_shifts_targets_pads_left_and_never_samples_seen_items():
     assert ts[u2].tolist() == [3, 4, 5, 6, 7]
 
     # Negatives skip everything in the user's history, so a negative can never equal a target.
-    # This is why v10's collision masking never fires with this sampler.
+    # This is why v9's collision masking never fires with this sampler.
     for row, user in ((u1, 1), (u2, 2)):
         assert not set(negatives[row].tolist()) & set(user_train[user])
         assert all(1 <= n <= 12 for n in negatives[row])  # 0 is padding, never a negative

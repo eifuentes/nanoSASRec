@@ -2,14 +2,14 @@
 train_v2.py - SASRec + Sampled Softmax
 
 Single-file implementation of Self-Attentive Sequential Recommendation (SASRec)
-with Sampled Softmax Loss (SSML)
+with Sampled Softmax (SSM) loss
 
 Run using the command: `uv run python train_v2.py --epochs 200 --eval-every 20`
 Be sure to specify the device you want to run on using the --device argument.
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
-    - Jean et al., ACL 2015 (arxiv: 1412.2007) - Sampled Softmax for NLP
+    - Jean et al., ACL-IJCNLP 2015 (arxiv: 1412.2007) - Sampled Softmax for NLP
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - SSM applied to SASRec
 """
 
@@ -407,6 +407,9 @@ def evaluate(
         # draw 100 negative samples for eval (matches original SASRec protocol)
         # NOTE: sampled eval with 100 negatives inflates metrics vs full-catalog eval
         # full-catalog evaluation explored in later versions.
+        # NOTE: these draws come from the same generator that picks each batch's users, so
+        # evaluating more or less often (--eval-every) changes the rest of the run. v4's
+        # full-catalog evaluation draws nothing.
         negatives = []
         while len(negatives) < 100:
             item = random.randint(1, num_items)
@@ -421,10 +424,11 @@ def evaluate(
         candidate_embeddings = model.item_embedding_table(candidate_ids)  # (101, embedding_dim)
         eval_scores = torch.multiply(output_pred, candidate_embeddings).sum(dim=-1)  # (101,)
 
-        # rank of ground truth among all candidates (0-indexed)
-        # how many negatives scored higher. Written as "not <=" so a NaN score counts as higher:
-        # a model whose scores are NaN ranks its targets last instead of first
-        rank = (~(eval_scores <= eval_scores[0])).sum().item()
+        # rank of ground truth among all candidates (0-indexed): how many negatives scored at
+        # least as high. A tie counts against the model, so a model that scores every item the
+        # same ranks its targets last. Written as "not <" so a NaN score counts as higher too;
+        # the count includes the ground truth itself, hence the - 1
+        rank = (~(eval_scores < eval_scores[0])).sum().item() - 1
 
         # HR@10: did ground truth land in top 10?
         hr = 1.0 if rank < topk else 0.0
@@ -494,7 +498,12 @@ def main():
     parser.add_argument("--dataset", type=str, default="ml-1m", choices=DATASETS, help="Dataset to use")
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
     parser.add_argument("--batch-size", type=int, default=128, help="Number of examples per batch")
-    parser.add_argument("--max-len", type=int, default=200, help="Max sequence length per user")
+    parser.add_argument(
+        "--max-len",
+        type=int,
+        default=200,
+        help="Items kept per user: the model reads the last max_len - 1 and predicts the next",
+    )
     parser.add_argument("--dropout", type=float, default=0.2, help="Dropout rate")
     parser.add_argument("--dim", type=int, default=50, help="Embedding dimension size")
     parser.add_argument("--blocks", type=int, default=2, help="Number of attention blocks")
@@ -536,7 +545,7 @@ def main():
     model = model.to(device)
 
     # create and setup Adam optimizer
-    # betas=(0.9, 0.98) from original Transformer paper, PyTorch default is (0.9, 0.999)
+    # betas=(0.9, 0.98) from Vaswani et al. (2017), PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
     # an "epoch" is num_users // batch_size batches of randomly drawn users: about one pass, not each user exactly once
     batches_per_epoch = num_users // args.batch_size
@@ -583,11 +592,12 @@ def main():
                 output_embedding_seq, neg_embedding_seq.transpose(1, 2)
             )  # size(batch_size, seq_len, num_negs)
 
-            # Calculate Sampled Softmax Loss (SSML)
+            # Calculate Sampled Softmax (SSM) loss
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
             # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
-            # about 88, and inf / inf gives NaN. This won't happen in early training but could in
-            # later epochs as the model becomes more confident. Multiplying by the padding mask
+            # about 88, and inf / inf gives NaN. With PyTorch's default N(0, 1) embeddings the scores
+            # are largest at the start of training (std about sqrt(dim)), so this is safe at the
+            # default --dim 50 but overflows from the first step at around --dim 512. Multiplying by the padding mask
             # below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the stable
             # logsumexp form (sasrec/loss.py).
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
@@ -603,7 +613,7 @@ def main():
             # loss = torch.logsumexp(logits_seq, dim=-1) - pos_logits_seq
             # -----
 
-            # Apply mask to remove sequences that have padding values as positive targets
+            # Apply mask to remove positions that have padding values as positive targets
             # which are invalid targets and add noise to the loss signal
             # Example:
             # original (padded):  [0, 0, 0, A, B, C]

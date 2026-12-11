@@ -5,8 +5,12 @@ import math
 import pytest
 import torch
 
+import train_v4
 from data import reindex_and_split, split_sequence
 from sasrec.evaluate import evaluate
+
+# v4 and v5 are scored by train_v4.py's own copy of evaluate(); v6+ by the shared one
+EVALUATES = pytest.mark.parametrize("evaluate", [evaluate, train_v4.evaluate], ids=["sasrec", "train_v4"])
 
 
 def test_split_sorts_by_time_and_keeps_file_order_on_ties():
@@ -69,7 +73,8 @@ class FixedScoreModel(torch.nn.Module):
         return torch.ones(input_seqs.shape[0], input_seqs.shape[1], 1)
 
 
-def test_evaluate_ranks_against_full_catalog_and_masks_history():
+@EVALUATES
+def test_evaluate_ranks_against_full_catalog_and_masks_history(evaluate):
     # One user: train = [1, 2], valid = [3], test = [4]. Items 1-3 outscore everything,
     # so unless the history is masked they push the ground truth down the ranking.
     # Items 5 and 6 are the only unseen items that beat the test item.
@@ -89,7 +94,8 @@ def test_evaluate_ranks_against_full_catalog_and_masks_history():
         assert evaluate(model, **split, **{**kwargs, "topk": 2}, mode="test") == (0.0, 0.0)
 
 
-def test_evaluate_scores_a_nan_model_as_a_miss():
+@EVALUATES
+def test_evaluate_scores_a_nan_model_as_a_miss(evaluate):
     # A model that diverged outputs NaN. Every comparison with NaN is False, so counting
     # "items that score higher" would rank its targets first and report HR@10 = 1.
     model = FixedScoreModel([float("nan")] * 6)
@@ -98,6 +104,20 @@ def test_evaluate_scores_a_nan_model_as_a_miss():
     with torch.no_grad():
         assert evaluate(model, **split, **kwargs, mode="valid") == (0.0, 0.0)
         assert evaluate(model, **split, **kwargs, mode="test") == (0.0, 0.0)
+
+
+@EVALUATES
+def test_evaluate_counts_tied_scores_against_the_model(evaluate):
+    # A model that gives every item the same score has learned nothing. Counting only the items
+    # that score strictly higher would rank every target first and report HR@10 = 1.
+    split = dict(user_train={1: [1, 2]}, user_valid={1: [3]}, user_test={1: [4]}, num_users=1)
+    kwargs = dict(num_items=8, max_len=5, device=torch.device("cpu"), topk=3)
+    with torch.no_grad():
+        assert evaluate(FixedScoreModel([1.0] * 8), **split, **kwargs, mode="test") == (0.0, 0.0)
+        # the test item (4) ties with items 5 and 6, so it ranks third: below both, above 7 and 8
+        hr, ndcg = evaluate(FixedScoreModel([9, 9, 9, 5, 5, 5, 1, 1]), **split, **kwargs, mode="test")
+        assert hr == 1.0
+        assert math.isclose(ndcg, 1 / math.log2(2 + 2))
 
 
 def test_evaluate_averages_over_users_with_an_item_to_rank():

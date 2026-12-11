@@ -16,7 +16,7 @@ DAY = 86_400
 
 
 def test_log128_time_keeps_long_gaps_apart():
-    # the table in issue #37
+    # the examples in CURRICULUM v7, and a few more
     gaps = torch.tensor([60, 3_600, DAY, 30 * DAY, 365 * DAY, 20 * 365 * DAY])
     assert bucket_log_time(gaps).tolist() == [13, 27, 37, 49, 57, 67]
     assert bucket_log_time(torch.tensor([0, 1, -5])).tolist() == [0, 0, 0]  # 0 s, 1 s and future keys share 0
@@ -85,15 +85,15 @@ def test_per_distance_and_log128_reproduce_hstus_bias():
 
 
 def test_bias_shapes_per_head_and_shared():
-    timestamps = torch.cumsum(torch.randint(0, 1000, (2, 8)), dim=1)
-    buckets = bucket_time(timestamps.unsqueeze(2) - timestamps.unsqueeze(1), "log128")
+    timestamps = torch.cumsum(torch.randint(0, 1000, (2, 9)), dim=1)  # 8 items' times, then now_ts
+    buckets = bucket_time(time_gaps(timestamps), "log128")
     per_head = RelativeAttentionBias(max_seq_len=9, num_heads=4)
     shared = RelativeAttentionBias(max_seq_len=9, num_heads=4, per_head=False)
     assert per_head(8, buckets).shape == (2, 4, 8, 8)
     assert shared(8, buckets).shape == (2, 1, 8, 8)
     assert per_head(8).shape == (1, 4, 8, 8)  # position bias only when there are no timestamps
     with pytest.raises(ValueError):
-        RelativeAttentionBias(max_seq_len=9, num_heads=4, position_bias="bucket32")  # T5's layout was removed
+        RelativeAttentionBias(max_seq_len=9, num_heads=4, position_bias="bucket32")  # not a layout this module has
 
 
 @pytest.mark.parametrize(

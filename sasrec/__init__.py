@@ -29,7 +29,7 @@ def set_seed(seed: int, deterministic: bool = False):
     Seeding alone makes CPU runs exact. On CUDA, a few operations sum their
     results in whatever order the GPU threads finish, so the last bits can
     change from run to run. In nanoSASRec that's the backward pass of the
-    relative bias lookups (v7+): millions of positions read the same 32 rows,
+    relative bias lookups (v7+): millions of positions read the same few hundred rows,
     and their gradients are added up in a different order each time.
     `deterministic=True` makes PyTorch switch those operations to slower,
     fixed-order versions.

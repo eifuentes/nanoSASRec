@@ -2,13 +2,13 @@
 nanoSASRec data preprocessing.
 
 Downloads and preprocesses datasets for sequential recommendation.
-ML-20M follows the protocol of the papers we compare against (HSTU,
-eSASRec), so its numbers are comparable with theirs. ML-1M follows
-SASRec/BERT4Rec (5-core), which differs from HSTU's ML-1M.
+ML-20M keeps the full catalog and the leave-one-out split of the papers we
+compare against (HSTU, eSASRec); the README lists what still differs.
+ML-1M follows SASRec/BERT4Rec (5-core), which differs from HSTU's ML-1M.
 
 Shared protocol:
-  - Treat ratings/reviews as implicit feedback (binary interaction)
-  - Sort interactions by timestamp per user (stable sort: ties keep file order)
+  - Treat every rating as implicit feedback (a binary interaction; the rating value is ignored)
+  - Sort interactions by timestamp per user (stable sort: ties keep file order, see "ml-20m" below)
   - Leave-one-out split (--split, default train-valid-test): last item = test,
     second-to-last = valid, rest = train. train-test and train hold out less (SPLITS below).
 
@@ -280,11 +280,12 @@ def reindex_and_split(interactions: list, split: str = "train-valid-test") -> Da
 
 def write_txt(dataset: DatasetSplit, out_path: str):
     """
-    Write to the canonical SASRec .txt format:
+    Write a plain-text copy of every user's history, one line per user, oldest item first:
       user_id item_id_1 item_id_2 ... item_id_n
 
     This is the FULL sequence per user (train + valid + test concatenated), whatever the split;
-    metadata.json records which split split.json holds.
+    metadata.json records which split split.json holds. The training scripts read split.json,
+    not this file; it is there to look at.
     """
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w") as f:
@@ -409,18 +410,21 @@ DATASETS = {
         "loader": load_ml1m_raw,
         "kcore": True,
         "titles_writer": write_item_titles_ml1m,
-        # Expected stats after this repo's preprocessing:
-        #   Users: 6,040  Items: 3,416  Avg actions/user: 165.5
+        # verified in main(): preprocessing fails loudly if these drift (165.5 ratings per user)
+        "expected": {"num_users": 6_040, "num_items": 3_416, "num_interactions": 999_611},
     },
     # MovieLens-20M on the HSTU / eSASRec protocol (Zhai et al. 2024, Tikhonovich et al. 2025)
     # - no k-core filtering. GroupLens already guarantees >= 20 ratings per user, and items
     #   are not filtered, so the long tail stays in the catalog. Item 5-core filtering
     #   would drop ~8.4k items, make ranking easier, and break comparability with published
     #   ML-20M numbers.
-    # - ties on timestamp keep their ratings.csv order (stable sort in reindex_and_split).
-    #   This is the same tie-break eSASRec uses (pandas rank(method="first")). eSASRec found that
-    #   the HSTU and FuXi-α preprocessing reorders tied interactions, which changes ~25% of the
-    #   test set, and recomputed those models' metrics on the order-preserving split.
+    # - ties on timestamp keep their ratings.csv order (stable sort in reindex_and_split), the
+    #   tie-break eSASRec (Tikhonovich et al. 2025) uses. ratings.csv lists each user's ratings
+    #   by movie ID, so ratings saved in the same second end up in movie ID order: 31% of ML-20M
+    #   ratings share a second with another by the same user, and 20.6% of users have their last
+    #   two ratings in one second (CURRICULUM v7). HSTU's preprocessing (Zhai et al. 2024) sorts
+    #   by timestamp alone and doesn't keep the order of ties, so its split differs from this one;
+    #   the eSASRec benchmark recomputed HSTU's and FuXi-α's (Ye et al. 2025) metrics on this order.
     "ml-20m": {
         "loader": load_ml20m_raw,
         "kcore": False,

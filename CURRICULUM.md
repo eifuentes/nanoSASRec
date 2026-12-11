@@ -76,7 +76,7 @@ In training, each position predicts the next item. E is never a training target,
 
 On ML-20M, test-set noise on a gap is about 0.09 points of HR@10 (138,493 users). Over seeds 42-44 of two configs at 8 blocks, v9 and v7 + v9's recipe, the seed std is 0.08 points for both HR@10 and NDCG@10 (validation and test pooled; the two configs agree), and we use it for every config. Together, a gap between two single runs counts when it is more than about 0.3 points of HR@10, the rule of thumb these docs used before it was measured, or 0.25 of NDCG@10. With k seeds of each config, compare their means: the seed term shrinks to 2 x seed std² / k.
 
-Design decisions are judged on validation. Test only describes the gaps a table reports; nothing is picked on it. Two caveats: a seed std from 3 seeds is a rough estimate (the true one could be half or several times as large), and across the 11 comparisons in these docs, one could come out "ahead" by chance at 95%.
+Design decisions are judged on validation. Test only describes the gaps a table reports; nothing is picked on it. Two caveats: a seed std from 3 seeds is a rough estimate (the true one could be half or several times as large), and across the dozen or so comparisons in these docs, one could come out "ahead" by chance at 95%.
 
 ## v1: Vanilla SASRec + BCE Loss
 

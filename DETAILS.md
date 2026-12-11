@@ -18,7 +18,7 @@ v6+ (every script built on the `sasrec/` package) turn on TF32 matrix multiplies
 
 v9's negatives are drawn fresh at every position: 256 item embeddings per position, the biggest tensor in training. `sasrec/loss.py` looks them up only at positions with a real target, about half of them on ML-20M; HSTU gets the same saving from jagged tensors, which store only the real positions. On an A10 that cuts a v9 training step from 19.1 to 12.7 GiB and an epoch from about 370s to 300s, and lets 512 negatives (8 blocks) and 16 blocks (256 negatives) fit on one A10.
 
-The results don't change: over 10 epochs against the loss that scored every position (same seed), the training loss stays within 0.001 and validation HR@10 within 0.1 point, the GPU's usual run-to-run noise (see below). The v9 and v10 results in CURRICULUM were trained before this change.
+The results don't change: over 10 epochs against the loss that scored every position (same seed), the training loss stays within 0.001 and validation HR@10 within 0.1 point, the GPU's usual run-to-run noise (see below). The v7-v10 results tables in CURRICULUM were trained with it.
 
 ## Checkpoints
 

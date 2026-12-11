@@ -32,39 +32,30 @@ V5_SHORT="$V5_BASE --blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpo
 V5_AUTHORS="--attention-block-residual-from normed --attention-block-kv-from input"
 V9_LOSS="--negatives position --temperature 0.05 --l2-norm"
 
-# Added in v1.0. Every row from 8 blocks up gets seeds 42-44 to show the spread. v7+ read now_ts
-# (CURRICULUM v7), so all their runs are new; v5 and v6 add seeds 43 and 44.
+# Added in v1.0, seed 42 unless noted. v7+ read now_ts (CURRICULUM v7), so all their runs are new.
 # The longest runs go first, so they start earliest. Launch run 1 alone first and let it finish
 # preprocessing (it fills the data volume), then run 'bash sweep.sh --new --from 2'.
-NEW=()
-for SEED in 42 43 44; do
-    NEW+=(
-        "python -u train_v9.py --dataset ml-20m --blocks 16 --seed $SEED $CKPT"
-        "python -u train_v7.py --dataset ml-20m --blocks 16 $V9_LOSS --seed $SEED $CKPT"
-    )
-done
-for SEED in 42 43 44; do
-    NEW+=(
-        "python -u train_v7.py --dataset ml-20m --seed $SEED $CKPT"
-        "python -u train_v8.py --dataset ml-20m --seed $SEED $CKPT"
-        "python -u train_v9.py --dataset ml-20m --seed $SEED $CKPT"
-        "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed $SEED $CKPT"
-    )
-done
-for SEED in 43 44; do
-    NEW+=(
-        "$V5 --blocks 16 --epochs 100 --seed $SEED"
-        "$V5 --blocks 8 --epochs 100 --seed $SEED"
-        "python -u train_v6.py --dataset ml-20m --seed $SEED $CKPT"
-    )
-done
-NEW+=(
-    # v10's 4 blocks, one seed
+NEW=(
+    # v10: 16 blocks
+    "python -u train_v9.py --dataset ml-20m --blocks 16 $CKPT"
+    "python -u train_v7.py --dataset ml-20m --blocks 16 $V9_LOSS $CKPT"
+    # v7-v9 at 8 blocks
+    "python -u train_v7.py --dataset ml-20m $CKPT"
+    "python -u train_v8.py --dataset ml-20m $CKPT"
+    "python -u train_v9.py --dataset ml-20m $CKPT"
+    "python -u train_v7.py --dataset ml-20m $V9_LOSS $CKPT"
+    # v10: 4 blocks
     "python -u train_v9.py --dataset ml-20m --blocks 4 $CKPT"
     # CURRICULUM v7: what each piece of the bias is worth
     "python -u train_v7.py --dataset ml-20m --rel-time-bias none $CKPT"
     "python -u train_v7.py --dataset ml-20m --rel-pos-bias none $CKPT"
     "python -u train_v7.py --dataset ml-20m --no-abs-pos-emb $CKPT"
+    # Seeds 43 and 44 of the closest 8-block pair measure the seed-to-seed noise that compare.py's
+    # --seed-std takes, and settle that pair on the mean of 3 seeds (CURRICULUM, Reading the Metrics)
+    "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed 43 $CKPT"
+    "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed 44 $CKPT"
+    "python -u train_v9.py --dataset ml-20m --seed 43 $CKPT"
+    "python -u train_v9.py --dataset ml-20m --seed 44 $CKPT"
 )
 
 # Carried over from v0.4.0, seed 42. v4-v6 don't use time, and their code gives the same results

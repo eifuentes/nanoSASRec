@@ -52,9 +52,9 @@ A hand-picked test user, scored by v4 on ML-1M. The model never trains on the gr
 | `train_v4.py` | Init, reversed positions, dropout, full-catalog eval, block-wiring flags | ML-1M | Implementation details add +13% NDCG on sampled validation |
 | `train_v5.sh` | Depth and block-wiring ablation (2/4/8/16 blocks) | ML-20M | Depth helps with pre-LN blocks; the original code's wiring fails to train from 8 blocks |
 | `train_v6.py` | Gated residuals (ReZero) | ML-20M | 8 blocks with ReZero match 16 blocks without it |
-| `train_v7.py` | Relative position + time bias, from HSTU | ML-20M | Adds 1.3 points of HR@10 to SASRec |
+| `train_v7.py` | Relative position + time bias, from HSTU | ML-20M | Adds 4.1 points of HR@10 to SASRec, nearly all from time |
 | `train_v8.py` | HSTU's layer | ML-20M | Behind SASRec's layer with the same loss |
-| `train_v9.py` | HSTU's training recipe: L2 norm, temperature, negatives per position | ML-20M | Adds 1.0 point to HSTU and 0.7 to SASRec |
+| `train_v9.py` | HSTU's training recipe: L2 norm, temperature, negatives per position | ML-20M | Adds 0.9 points to HSTU and 0.6 to SASRec |
 | `train_v10.sh` | HSTU depth sweep (4/8/16 blocks) | ML-20M | Depth helps; SASRec with HSTU's bias and recipe keeps up |
 
 Each version is runnable independently. Read v1-v10 in order for the full progression, or jump to any version. The terms in the table are defined in [CURRICULUM.md](CURRICULUM.md#terms).
@@ -86,52 +86,48 @@ Full-catalog test metrics on ML-20M (dim 256, 8 heads, 100 epochs, seed 42): eve
 | v5 | SASRec baseline | 8 | 0.3164 | 0.1847 |
 | v5 | SASRec baseline | 16 | 0.3251 | 0.1928 |
 | v6 | + ReZero | 8 | 0.3247 | 0.1922 |
-| v7 | + relative position and time bias | 8 | 0.3379 | 0.1997 |
-| v8 | HSTU's layer instead of SASRec's | 8 | 0.3308 | 0.1959 |
-| v9 | + HSTU's training recipe | 8 | 0.3411 | 0.2050 |
-| v7 + v9's recipe | SASRec's layer, HSTU's bias and recipe | 8 | 0.3452 | 0.2073 |
-| v10 | v9 at 4 blocks | 4 | 0.3266 | 0.1941 |
-| v10 | v9 at 16 blocks | 16 | 0.3472 | 0.2095 |
-| **v7 + v9's recipe** | **SASRec's layer, HSTU's bias and recipe** | **16** | **0.3528** | **0.2128** |
+| v7 | + relative position and time bias | 8 | 0.3656 | 0.2202 |
+| v8 | HSTU's layer instead of SASRec's | 8 | 0.3582 | 0.2154 |
+| v9 | + HSTU's training recipe | 8 | 0.3671 | 0.2243 |
+| v7 + v9's recipe | SASRec's layer, HSTU's bias and recipe | 8 | 0.3713 | 0.2259 |
+| v10 | v9 at 4 blocks | 4 | 0.3483 | 0.2100 |
+| v10 | v9 at 16 blocks | 16 | 0.3777 | 0.2324 |
+| **v7 + v9's recipe** | **SASRec's layer, HSTU's bias and recipe** | **16** | **0.3833** | **0.2353** |
 
-From v7 on, these rows predate `now_ts`: their time gaps run back from each position's own item, not from the moment it predicts ([CURRICULUM v7](CURRICULUM.md#v7-relative-position--time-bias)). The v1.0 benchmark reruns them and reports every row from 8 blocks up over seeds 42-44.
+From v7 on, the model reads the time each prediction is made (`now_ts`). MovieLens has no request times, so evaluation passes the held-out item's own timestamp, and part of what that adds comes from a quirk of the dataset ([below](#how-these-compare-with-published-results)). v5 and v6 don't use time; their rows come from v0.4.0 (commit `9bb88c6`), whose code gives the same results. The rows from v7 on ran at `b910df8`, tagged `v1.0.0-rc.1`.
 
-Every row is one seed (42). Measured earlier on v7 and v9 over seeds 42-44, the seed-to-seed spread is about 0.1 points of HR@10, so we treat gaps under about 0.3 points as ties, judged on validation, where models are picked. Models are never picked on test. [CURRICULUM.md](CURRICULUM.md) has the validation numbers and the ablations behind each step.
+**When a gap counts.** Every row is one run. `compare.py` puts two kinds of noise on the gap between two runs: which users happen to be in the test set (about 0.09 points of HR@10 here), and which seed trained each model (a std of 0.08 points of HR@10, measured over seeds 42-44 of v7 + v9's recipe at 8 blocks). A gap counts when it is more than twice their combined std, about 0.3 points of HR@10 between two single runs; smaller gaps are ties. Design decisions are judged on validation, and nothing is picked on test ([how it works](CURRICULUM.md#reading-the-metrics)). [CURRICULUM.md](CURRICULUM.md) has the validation numbers and the ablations behind each step.
 
-The main finding: SASRec with HSTU's relative bias and training recipe matches HSTU at 8 blocks and is slightly ahead at 16. HSTU's layer on its own is behind SASRec's (v8 against v7). On ML-20M, HSTU's gains come from its bias, its recipe and depth.
+The main finding: SASRec with HSTU's relative bias and training recipe ⟨MAINCALL⟩. HSTU's layer on its own is behind SASRec's (v8 against v7). On ML-20M, HSTU's gains come from its bias, its recipe and depth.
 
-Published results on the full 26,744-item ML-20M catalog:
+### How these compare with published results
 
-| Method | Tied timestamps | Source | HR@10 | NDCG@10 |
-|--------|-----------------|--------|-------|---------|
-| v7 + v9's recipe (16 blocks) | file order | this repo | 0.3528 | 0.2128 |
-| v10 (HSTU, 16 blocks) | file order | this repo | 0.3472 | 0.2095 |
-| v7 + v9's recipe (8 blocks) | file order | this repo | 0.3452 | 0.2073 |
-| v9 (HSTU, 8 blocks) | file order | this repo | 0.3411 | 0.2050 |
-| eSASRec (4 blocks) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3289 | 0.1966 |
-| eSASRec (8 blocks) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3457 | 0.2107 |
-| HSTU (8 blocks, re-run) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3464 | 0.2040 |
-| FuXi-α (8 blocks, re-run) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3468 | 0.2043 |
-| SASRec | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.2889 | 0.1621 |
-| HSTU (4 blocks) | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.3273 | 0.1895 |
-| HSTU-large (16 blocks) | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.3556 | 0.2098 |
+Published results on the full 26,744-item ML-20M catalog, with ours:
 
-All rows use the same leave-one-out split, except for how they order interactions that share a timestamp. Ours and eSASRec's keep the order of the source file. HSTU's preprocessing reorders them, which changes about 25% of the test targets, so the reordered rows aren't directly comparable.
+| Method | Reads the predicted item's time | Tied timestamps | Source | HR@10 | NDCG@10 |
+|--------|---------------------------------|-----------------|--------|-------|---------|
+| v7 + v9's recipe (16 blocks) | yes | file order | this repo | 0.3833 | 0.2353 |
+| v10 (HSTU, 16 blocks) | yes | file order | this repo | 0.3777 | 0.2324 |
+| v7 + v9's recipe (8 blocks) | yes | file order | this repo | 0.3713 | 0.2259 |
+| v9 (HSTU, 8 blocks) | yes | file order | this repo | 0.3671 | 0.2243 |
+| v7 + v9's recipe (8 blocks), v0.4.0 | no | file order | this repo | 0.3452 | 0.2073 |
+| v9 (HSTU, 8 blocks), v0.4.0 | no | file order | this repo | 0.3411 | 0.2050 |
+| eSASRec (4 blocks) | no | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3289 | 0.1966 |
+| eSASRec (8 blocks) | no | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3457 | 0.2107 |
+| HSTU (8 blocks, re-run) | not checked | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3464 | 0.2040 |
+| FuXi-α (8 blocks, re-run) | not checked | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3468 | 0.2043 |
+| SASRec | no | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.2889 | 0.1621 |
+| HSTU (4 blocks) | yes | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.3273 | 0.1895 |
+| HSTU-large (16 blocks) | yes | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.3556 | 0.2098 |
 
-The published models differ from the rows above in two more ways. Their final models train on the validation item, which our models never see in training. And Zhai et al.'s time bias reads the timestamp of the item being predicted ([PAPERS](PAPERS.md)), which the rows above don't; since v1.0.0rc1 ours do too, as `now_ts`. We measured each once (8 blocks, 100 epochs, seed 42; the "none" row is the `9bb88c6` run above, the others ran at `eae5178`, except v7 + recipe with `now_ts` at `88cc443`):
+None of the published rows is directly comparable with ours, for four reasons:
 
-| Change | v9 HR@10 | v7 + recipe HR@10 |
-|--------|----------|-------------------|
-| none (the rows above) | 0.3411 | 0.3452 |
-| train on the validation item too | 0.3430 | 0.3491 |
-| time gaps from `now_ts`, the predicted item's time (now the default) | 0.3685 | 0.3733 |
+- **The predicted item's time.** Ours measure time gaps back from it (`now_ts`), as Zhai et al.'s HSTU does. On MovieLens that adds 2.6 points of HR@10 to our v9 and to v7 + recipe (the v0.4.0 rows measure gaps from each position's own item instead). Of that, about 1.2 points come from ratings saved in the same second as the one before, which a live system never sees ([CURRICULUM v7](CURRICULUM.md#v7-relative-position--time-bias)). eSASRec reads no time, and we haven't checked whether the re-runs of HSTU and FuXi-α do. So against eSASRec, compare the v0.4.0 rows: at 8 blocks they tie it on HR@10 (0.3452 against 0.3457) and are slightly behind on NDCG@10 (0.2073 against 0.2107).
+- **Tied timestamps.** All rows use the same leave-one-out split, except for how they order interactions that share a timestamp. Ours and eSASRec's keep the order of the source file. HSTU's preprocessing reorders them, which changes about 25% of the test targets.
+- **The validation item.** The published final models train on it; ours never see it in training. In v0.4.0 (8 blocks, seed 42, commit `eae5178`), training on it added 0.2 points to v9 (0.3430) and 0.4 to v7 + recipe (0.3491).
+- **Which seen items are left out of the ranking.** Ours and eSASRec's leave out every item in the user's history; HSTU's only those in the model's 200-item input window. With HSTU's filter, our 8-block v9 and v7 + recipe from v0.4.0 scored 0.3 points of HR@10 lower (0.3381 and 0.3423).
 
-- **Training on the validation item is worth little:** 0.2 points for v9 and 0.4 for v7 + recipe. With it, v7 + recipe at 8 blocks scores 0.3491, against 0.3457 to 0.3468 for eSASRec and the re-run HSTU and FuXi-α.
-- **Measuring time gaps from `now_ts` is worth a lot on MovieLens:** 2.7 points on test for v9 and 2.8 for v7 + recipe, and 2.6 and 2.8 on validation. A live system passes the time of the request; MovieLens has none, so evaluation passes the held-out item's own timestamp, which is more exact than a live system gets. Of v9's 2.7 points, 1.2 come from ratings saved in the same second as the one before, a MovieLens quirk ([CURRICULUM v7](CURRICULUM.md#v7-relative-position--time-bias) breaks it down). Zhai et al.'s rows get this help too.
-
-One difference runs the other way. When ranking, ours and eSASRec's leave out every item in the user's history; HSTU's leaves out only the items in the model's 200-item input window. With HSTU's filter, our 8-block v9 and v7 + recipe score 0.3 points of HR@10 lower (0.3381 and 0.3423), so against Zhai et al.'s rows our filter is worth about that much.
-
-At 8 blocks, SASRec with HSTU's bias and recipe ties eSASRec and the re-run HSTU and FuXi-α on HR@10 (0.3452 against 0.3457 to 0.3468). On NDCG@10, eSASRec is ahead (0.2107 against 0.2073) and the re-run HSTU and FuXi-α are behind (0.2040, 0.2043). At 16 blocks it reaches 0.3528, below HSTU-large's 0.3556 on a differently ordered split.
+One gap these don't explain: Zhai et al.'s HSTU also reads the predicted item's time, yet our 16-block rows are 2.2 and 2.8 points above HSTU-large. Our ranking filter is worth about 0.3 of that, and the reordered split may explain some more; we haven't found the rest, so we don't claim to beat HSTU-large.
 
 ### Reproducibility
 

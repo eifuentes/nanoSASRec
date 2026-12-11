@@ -17,7 +17,7 @@ A walkthrough of v1 to v10, plus an appendix on Dense All Action (v11), an earli
 - **Negatives per user / per position**: one random set of wrong items shared by every position of a user's sequence, or a fresh set at every position (v9).
 - **L2 normalization and temperature**: scaling the output and item embeddings to length 1, so scores are cosine similarities, then dividing scores by a small number (the temperature) to sharpen the softmax (v9).
 - **Full-catalog vs sampled evaluation**: ranking the held-out item against every item, or against 100 random ones (see Reading the Metrics).
-- **A10**: the 24 GB NVIDIA GPU used for the ML-20M runs. The 16-block runs in v10 used an 80 GB A100, because they ran before the loss skipped padded positions; 16 blocks now fit on an A10.
+- **A10**: the 24 GB NVIDIA GPU used for the ML-20M runs, 16 blocks included.
 
 ## Differences
 
@@ -58,7 +58,7 @@ Test         reads A B C D E   ranks F against the catalog
 
 In training, each position predicts the next item. E is never a training target, but it is part of the history the model reads at test time. Items the user has already seen are left out of the ranking.
 
-**Validation metrics (during training):** HR@10 and NDCG@10 on the second-to-last item of each user. v1-v3 rank it against 100 sampled negatives, which is fast but inflates the numbers: ranking 1 item out of 101 is much easier than 1 out of 26,744, and sampled metrics can even change which of two models looks better (Krichene & Rendle, KDD 2020). v4+ validate on the full catalog, the same way as test. On ML-20M, validation HR@10 runs 3.4 to 3.9 points above test, probably because the test item is one step further from the training data. The gap is steady across versions, so validation is a trustworthy signal for picking models and checkpoints.
+**Validation metrics (during training):** HR@10 and NDCG@10 on the second-to-last item of each user. v1-v3 rank it against 100 sampled negatives, which is fast but inflates the numbers: ranking 1 item out of 101 is much easier than 1 out of 26,744, and sampled metrics can even change which of two models looks better (Krichene & Rendle, KDD 2020). v4+ validate on the full catalog, the same way as test. On ML-20M, validation HR@10 runs 3.3 to 3.9 points above test, probably because the test item is one step further from the training data. The gap is steady across versions, so validation is a trustworthy signal for picking models and checkpoints.
 
 **Test metrics (final benchmark):** HR@10 and NDCG@10 on the last item of each user, given everything before it, measured against the full item catalog. The model ranks the ground truth against every item in the dataset, except items already in the user's history: 3,416 items for ML-1M and 26,744 for ML-20M. This is the number you compare against published papers. v1-v3 report sampled eval only, because they teach loss functions; v4+ report full-catalog test metrics.
 
@@ -74,7 +74,9 @@ In training, each position predicts the next item. E is never a training target,
 4. **Training noise** comes from extra seeds of one config: the std of its HR@10 across seeds (`--seed-std`). Each table row is one run, so a gap between two rows carries the seed noise of both, √2 times that std.
 5. The two noises are independent, so their variances add: std of the gap = √(standard error² + 2 x seed std²). A run is ahead when the gap is more than 2 of those, about a 95% interval. Otherwise we call it a tie.
 
-Design decisions are judged on validation. Test only describes the gaps a table reports; nothing is picked on it. Two caveats: a seed std from 3 seeds is a rough estimate, and across about 8 comparisons at 95%, one could come out "ahead" by chance.
+On ML-20M, test-set noise on a gap is about 0.09 points of HR@10 (138,493 users). Over seeds 42-44, v7 + v9's recipe at 8 blocks has a seed std of 0.08 points of HR@10 and 0.10 of NDCG@10 (validation and test pooled), and we use it for every config. Together, a gap between two single runs counts when it is more than about 0.3 points of HR@10, the rule of thumb these docs used before it was measured.
+
+Design decisions are judged on validation. Test only describes the gaps a table reports; nothing is picked on it. Two caveats: a seed std from 3 seeds is a rough estimate (the true one could be half or several times as large), and across the 11 comparisons in these docs, one could come out "ahead" by chance at 95%.
 
 ## v1: Vanilla SASRec + BCE Loss
 
@@ -526,29 +528,28 @@ v7 with v9's recipe gains the same: 0.3452 to 0.3733. On validation, v9 goes fro
 
 Two lessons for your own data. Train on the time you will have when serving: log the request time and use it as `now_ts`, because a model trained on exact times and given a slightly wrong one did no better than a model with no "now" at all. And read our time-aware numbers (v7 onward) with this in mind: of the 2.7 points "now" adds on the MovieLens test set, 1.2 come from same-second ratings and 0.6 more need a time accurate to seconds.
 
-**What each piece of the bias is worth.** These runs (validation, 8 blocks, seed 42, epoch 70, commit `227780d`) came before v7 settled on its defaults: they bucket both distances and time gaps the way T5 does (Raffel et al. 2020: 16 exact buckets, then 16 log-spaced), use no absolute positions, train with 512 negatives per user, and measure time gaps without a "now".
+**What each piece of the bias is worth.** v7 without one piece at a time (8 blocks, 100 epochs, seed 42, commit `b910df8`):
 
-| Bias | Validation HR@10 | Validation NDCG@10 |
-|------|------------------|--------------------|
-| T5's buckets, position + time | 0.3777 | 0.2232 |
-| HSTU's time buckets instead | 0.3792 | 0.2234 |
-| One value per distance instead | 0.3781 | 0.2235 |
-| T5's buckets + absolute positions | 0.3812 | 0.2256 |
-| Position only | 0.3713 | 0.2189 |
-| Time only | 0.3762 | 0.2218 |
+| Config | Validation HR@10 | Validation NDCG@10 | Test HR@10 |
+|--------|------------------|--------------------|------------|
+| v7: position bias, time bias and absolute positions | **0.3996** | **0.2373** | **0.3656** |
+| No time bias (`--rel-time-bias none`) | 0.3640 | 0.2120 | 0.3303 |
+| No position bias (`--rel-pos-bias none`) | 0.3977 | 0.2362 | 0.3639 |
+| No absolute positions (`--no-abs-pos-emb`) | 0.3973 | 0.2351 | 0.3616 |
 
-- **The layouts tie**, within 0.15 points, so v7 uses HSTU's and the bias is no longer a difference from HSTU.
-- **Time does most of the work.** Time alone ties both together (0.3762 against 0.3777), and position alone is clearly behind (0.3713), as Guo et al. (2024) report.
-- **Absolute positions probably help on top** (+0.35 points, one seed, just over our 0.3-point noise), so v7 keeps them.
+- **Time does nearly all the work.** Without the time bias, v7 loses 3.6 points of validation HR@10. Without the position bias it loses 0.19, and without absolute positions 0.23: both ties. On test, dropping absolute positions costs 0.40, beyond the noise, but nothing is picked on test. Guo et al. (2024) also find time matters more than position.
+- **v7 keeps all three**, as HSTU does, so that v8 changes the layer and little else. The position bias costs 1,592 parameters and the absolute positions 50,944.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
+An earlier round of these runs (commit `227780d`, before time gaps were measured from "now", validation at epoch 70) compared bucket layouts: T5's (Raffel et al. 2020: 16 exact buckets, then 16 log-spaced) and HSTU's tie within 0.15 points, for both distances and time gaps, so v7 uses HSTU's.
+
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; v6 at commit `9bb88c6`, v7 at `b910df8`):**
 
 | Config | Test HR@10 | Test NDCG@10 |
 |--------|------------|--------------|
 | v6 (ReZero) | 0.3247 | 0.1922 |
-| v7 (+ relative bias) | **0.3379** | **0.1997** |
+| v7 (+ relative bias) | **0.3656** | **0.2202** |
 
-The bias adds 1.3 points of test HR@10 (1.4 on validation: 0.3726 against 0.3590), for 2,624 parameters and about 20% more time per epoch (219s against 181s). A few thousand parameters that say when things happened are worth more than doubling the depth was in v5.
+The bias adds 4.1 points of test HR@10 (4.1 on validation too: 0.3996 against 0.3590), for 2,624 parameters and about 20% more time per epoch. A few thousand parameters that say when things happened are worth far more than doubling the depth was in v5. Without a "now", in v0.4.0, the same bias added 1.3 points; read the difference with the MovieLens caveats above.
 
 ## v8: HSTU
 
@@ -586,7 +587,7 @@ v8 keeps v7's loss. Along with the block come HSTU's input (item embeddings × s
 | Init | std 0.02, item embeddings x sqrt(dim) | `--init sasrec` | 0.3640 at epoch 50 | -0.92 |
 | Input LayerNorm | the projection reads `LayerNorm(x)` | `--no-input-norm` | diverged | |
 
-Only φ1 (+0.47), the init (-0.92) and the input LayerNorm (diverged) are beyond our 0.3-point noise; the other three are ties.
+Only φ1 (+0.47), the init (-0.92) and the input LayerNorm (diverged) are beyond the noise between two single runs (about 0.3 points, [Reading the Metrics](#reading-the-metrics)); the other three are ties.
 
 - **φ1.** SwishLayerNorm, `h ⊙ sigmoid(LayerNorm(h))`, a common alternative that normalizes inside the projection, is the best single change here. HSTU doesn't use it on the projection, so v8 keeps SiLU. v9 shows the gain doesn't survive HSTU's training recipe.
 - **LayerNorms.** HSTU's have no learned scale or shift. Adding them ties here (+0.26), and v9 shows even that doesn't survive the recipe.
@@ -617,14 +618,14 @@ Dividing by n was expected to do nothing: n is the padded sequence length, a con
 
 HSTU trains with AdamW and no weight decay, which is the same as our Adam.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `b910df8`):**
 
 | Config | Test HR@10 | Test NDCG@10 |
 |--------|------------|--------------|
-| v7 (SASRec + relative bias) | **0.3379** | **0.1997** |
-| v8 (HSTU) | 0.3308 | 0.1959 |
+| v7 (SASRec + relative bias) | **0.3656** | **0.2202** |
+| v8 (HSTU) | 0.3582 | 0.2154 |
 
-With the same loss, HSTU's layer is 0.7 points behind SASRec's block on test and on validation (0.3658 against 0.3726). On its own, the layer doesn't explain HSTU's results.
+With the same loss, HSTU's layer is 0.7 points behind SASRec's block on test and 0.8 on validation (0.3913 against 0.3996), beyond the noise. On its own, the layer doesn't explain HSTU's results.
 
 ## v9: HSTU's Training Recipe
 
@@ -658,15 +659,15 @@ HSTU's ML-20M setup uses 128 negatives. v9 uses 256, eSASRec's number, which did
 
 **v8's best details don't carry over.** Under the recipe (128 per position, epoch 70), SwishLayerNorm φ1 adds 0.06 points and learned LayerNorm scales cost 0.20, against +0.47 and +0.26 under v8's loss. So v9 keeps HSTU's SiLU and plain LayerNorms.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `b910df8`):**
 
 | Config | Test HR@10 | Test NDCG@10 |
 |--------|------------|--------------|
-| v8 (HSTU, v8's loss) | 0.3308 | 0.1959 |
-| v9 (+ training recipe) | 0.3411 | 0.2050 |
-| v7 + v9's recipe | **0.3452** | **0.2073** |
+| v8 (HSTU, v8's loss) | 0.3582 | 0.2154 |
+| v9 (+ training recipe) | 0.3671 | 0.2243 |
+| v7 + v9's recipe | **0.3713** | **0.2259** |
 
-The recipe adds 1.0 point to HSTU (validation 0.3787 against 0.3658). It isn't specific to HSTU: v7 trained the same way (`--negatives position --temperature 0.05 --l2-norm`) does at least as well, 0.4 points ahead on test and 0.3 on validation (0.3813 against 0.3787). That validation gap (0.26) is under our 0.3-point noise threshold, so we call it a tie. Drawing negatives per position costs time: v9 took 372s per epoch against v8's 248s, before the loss skipped padded positions (about 300s after).
+The recipe adds 0.9 points to HSTU (1.3 on validation: 0.4047 against 0.3913). It isn't specific to HSTU: v7 trained the same way (`--negatives position --temperature 0.05 --l2-norm`) gains 0.6 on test and 0.8 on validation over v7, and ends 0.4 points ahead of v9 on test and 0.3 on validation (0.4080 against 0.4047). ⟨V9CALL⟩ Drawing negatives per position costs time: about 310s per epoch for v9 against 255s for v8 on an A10.
 
 ## v10: Depth
 
@@ -676,28 +677,26 @@ The recipe adds 1.0 point to HSTU (validation 0.3787 against 0.3658). It isn't s
 
 ### Takeaway
 
-v10 runs v9 at 4, 8 and 16 blocks, the way v5 does for SASRec. HSTU's ML-20M setup uses 4 blocks; the paper's HSTU-large uses 16, with 8 heads of 32 dimensions, the shape v10 uses. The 16-block runs below used an A100 (`REMOTE_GPU_TYPE=A100-80GB`, [DETAILS](DETAILS.md#remote-training-on-modal)), because they ran before the loss skipped padded positions (v9). A 16-block step now peaks at about 18 GiB, so they fit on an A10.
+v10 runs v9 at 4, 8 and 16 blocks, the way v5 does for SASRec. HSTU's ML-20M setup uses 4 blocks; the paper's HSTU-large uses 16, with 8 heads of 32 dimensions, the shape v10 uses. A 16-block step peaks at about 18 GiB, so it fits on an A10; 100 epochs took about 15 hours for v9 and 13 for v7 with the recipe.
 
 To see whether depth helps HSTU's layer in particular, v7 also runs with v9's recipe at 8 and 16 blocks: `uv run python train_v7.py --device cuda --negatives position --temperature 0.05 --l2-norm`, adding `--blocks 16` for 16.
 
-**Results on ML-20M (dim 256, heads 8, 100 epochs, seed 42; commit `9bb88c6`):** Time gaps here are measured without a "now"; the v1.0 benchmark reruns these rows with `now_ts`.
+**Results on ML-20M (dim 256, heads 8, 100 epochs, seed 42; v5 at commit `9bb88c6`, the others at `b910df8`):** v5 doesn't use time; the other two columns measure time gaps from `now_ts` (v7).
 
 Test HR@10 / NDCG@10:
 
 | Blocks | v5 (SASRec) | v7 + v9's recipe | v9 (HSTU) |
 |--------|-------------|----------------|-----------|
 | 2 | 0.2888 / 0.1640 | | |
-| 4 | 0.3053 / 0.1756 | | 0.3266 / 0.1941 |
-| 8 | 0.3164 / 0.1847 | **0.3452 / 0.2073** | 0.3411 / 0.2050 |
-| 16 | 0.3251 / 0.1928 | **0.3528 / 0.2128** | 0.3472 / 0.2095 |
+| 4 | 0.3053 / 0.1756 | | 0.3483 / 0.2100 |
+| 8 | 0.3164 / 0.1847 | **0.3713 / 0.2259** | 0.3671 / 0.2243 |
+| 16 | 0.3251 / 0.1928 | **0.3833 / 0.2353** | 0.3777 / 0.2324 |
 
-The 4- and 16-block v9 runs started at an earlier commit with the same model and loss, and were extended to 100 epochs at `9bb88c6`.
-
-- **Depth helps HSTU.** v9 gains 1.5 points from 4 to 8 blocks and 0.6 from 8 to 16. At 16 blocks its validation HR@10 stopped improving after epoch 70 (0.3866, then 0.3865 at epoch 100).
-- **SASRec keeps up.** With HSTU's bias and loss, SASRec's block ties HSTU at 8 blocks and is slightly ahead at 16 (validation 0.3911 against 0.3865, one seed).
+- **Depth helps HSTU.** v9 gains 1.9 points from 4 to 8 blocks and 1.1 from 8 to 16 (2.2 and 1.1 on validation), both beyond the noise. At 16 blocks its validation HR@10 had nearly stopped improving after epoch 80 (0.4149, then 0.4152 at epoch 100).
+- **SASRec keeps up.** With HSTU's bias and loss, SASRec's block ⟨V9CALL8⟩ at 8 blocks and is ahead at 16: 0.6 points of HR@10 on test and on validation (0.4212 against 0.4152). On NDCG@10 the 16-block gap is a tie (0.29 points on test, 0.24 on validation).
 - **So HSTU's gains here come from its relative bias, its training recipe and depth, not from its layer.** Each of the three also works on SASRec.
 
-**HSTU's shape.** At 4 blocks, HSTU's 4 heads of 64 dimensions edged 8 heads of 32 (validation HR@10 0.3615 against 0.3588 at epoch 70), under the 0.3-point spread we treat as noise. At 8 blocks, 8 heads were clearly ahead (v8).
+**HSTU's shape.** At 4 blocks, HSTU's 4 heads of 64 dimensions edged 8 heads of 32 (validation HR@10 0.3615 against 0.3588 at epoch 70, before time gaps were measured from "now"), a tie under the noise. At 8 blocks, 8 heads were clearly ahead (v8).
 
 ## Appendix: Dense All Action
 

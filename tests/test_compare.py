@@ -1,0 +1,75 @@
+"""Tests for compare.py: the paired statistics, and that it rebuilds each script's model exactly."""
+
+import math
+import re
+import runpy
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from compare import bootstrap_interval, paired_gap, verdict
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def test_paired_gap_is_the_mean_difference_and_its_standard_error():
+    # users 1, 2 and 4 agree, user 3 is a hit for A only
+    gap, se = paired_gap([1, 0, 1, 1], [1, 0, 0, 1])
+    assert gap == 0.25
+    assert math.isclose(se, 0.5 / math.sqrt(4))  # std of [0, 0, 1, 0] is 0.5
+
+
+def test_bootstrap_agrees_with_the_formula_on_many_users():
+    rng = np.random.default_rng(1)
+    a = (rng.random(20_000) < 0.37).astype(float)
+    b = np.where(rng.random(20_000) < 0.9, a, 1 - a)  # B agrees with A on 90% of users
+    gap, se = paired_gap(a, b)
+    low, high = bootstrap_interval(a, b, resamples=2000)
+    assert low == pytest.approx(gap - 1.96 * se, abs=0.2 * se)
+    assert high == pytest.approx(gap + 1.96 * se, abs=0.2 * se)
+
+
+def test_a_gap_counts_only_beyond_two_stds_of_test_and_seed_noise():
+    # std of the gap: sqrt(0.0005^2 + 2 x 0.001^2) = 0.0015
+    total, call = verdict(0.0029, test_se=0.0005, seed_std=0.001)
+    assert math.isclose(total, 0.0015) and call == "tie"
+    assert verdict(0.0031, 0.0005, 0.001)[1] == "A ahead"
+    assert verdict(-0.0031, 0.0005, 0.001)[1] == "B ahead"
+    assert verdict(0.0031, 0.0005, 0.0)[1] == "A ahead"  # without seed noise, test-set noise alone
+
+
+def train(script, extra, data_dir, ckpt, monkeypatch, capsys):
+    """Train a tiny run; return its run directory and the test HR@10 and NDCG@10 it printed."""
+    argv = [script, "--dataset", "ml-1m", "--data-dir", str(data_dir), "--device", "cpu"]
+    argv += ["--dim", "16", "--blocks", "1", "--heads", "2", "--max-len", "8", "--batch-size", "4"]
+    argv += ["--num-negatives", "4", "--epochs", "2", "--eval-every", "2", "--checkpoint-dir", str(ckpt), *extra]
+    monkeypatch.setattr(sys, "argv", argv)
+    runpy.run_path(str(REPO / script), run_name="__main__")
+    out = capsys.readouterr().out
+    hr, ndcg = map(float, re.search(r"Test metrics: HR@10: ([\d.]+) NDCG@10: ([\d.]+)", out).groups())
+    (run_dir,) = [p for p in ckpt.iterdir() if p.name.startswith(Path(script).stem + "-")]
+    return run_dir, hr, ndcg
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        (("train_v6.py", []), ("train_v8.py", [])),
+        (("train_v7.py", ["--l2-norm"]), ("train_v9.py", [])),
+        (("train_v11.py", []), ("train_v7.py", ["--rel-time-bias", "none"])),
+    ],
+)
+def test_compare_reproduces_each_runs_own_test_metrics(a, b, tiny_data_dir, tmp_path, monkeypatch, capsys):
+    run_a, hr_a, ndcg_a = train(*a, tiny_data_dir, tmp_path / "a", monkeypatch, capsys)
+    run_b, hr_b, ndcg_b = train(*b, tiny_data_dir, tmp_path / "b", monkeypatch, capsys)
+    argv = ["compare.py", str(run_a), str(run_b), "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)]
+    monkeypatch.setattr(sys, "argv", argv + ["--bootstrap", "100"])
+    runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
+    test_part = capsys.readouterr().out.split("\nTest")[1]
+    printed = {m: re.search(rf"{m}@10 +([\d.]+) +([\d.]+) +([-+][\d.]+)", test_part).groups() for m in ("HR", "NDCG")}
+    # the tables print points (x100) with 2 decimals; the training scripts print 4 decimals
+    assert [float(x) for x in printed["HR"][:2]] == pytest.approx([100 * hr_a, 100 * hr_b], abs=0.006)
+    assert [float(x) for x in printed["NDCG"][:2]] == pytest.approx([100 * ndcg_a, 100 * ndcg_b], abs=0.006)
+    assert float(printed["HR"][2]) == pytest.approx(100 * (hr_a - hr_b), abs=0.011)

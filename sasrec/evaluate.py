@@ -9,10 +9,11 @@ removed, and we check where the held-out item lands:
     NDCG@K  1 / log2(rank + 2) if it is in the top K (rank 0 is the top), else 0
 
 Both are averaged over all users. CURRICULUM.md ("Reading the Metrics") explains them in full.
+rank_held_out() returns each user's rank, which compare.py uses to test whether two runs differ.
 """
 
 import math
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import torch
 
@@ -46,7 +47,7 @@ def _score_full_catalog(
     return scores
 
 
-def evaluate(
+def rank_held_out(
     model: Union[SASRec, HSTU],
     user_train: Dict[int, List[int]],
     user_valid: Dict[int, List[int]],
@@ -56,14 +57,13 @@ def evaluate(
     max_len: int,
     device: torch.device,
     mode: str = "valid",
-    topk: int = 10,
     eval_batch_size: int = 256,
     user_train_ts: Optional[Dict[int, List[int]]] = None,
     user_valid_ts: Optional[Dict[int, List[int]]] = None,
     user_test_ts: Optional[Dict[int, List[int]]] = None,
     l2_norm: bool = False,
-) -> Tuple[float, float]:
-    """Full-catalog HR@K and NDCG@K on the validation or test split.
+) -> Dict[int, int]:
+    """Where each user's held-out item lands in the full-catalog ranking (0 is the top).
 
     mode="valid" ranks the second-to-last item given the train history.
     mode="test" ranks the last item given the train + valid history (train only, when the
@@ -82,7 +82,6 @@ def evaluate(
         max_len: the training max_len; the model reads the last max_len - 1 items
         device: where to run the model
         mode: "valid" or "test"
-        topk: K in HR@K and NDCG@K
         eval_batch_size: users scored per forward pass
         user_train_ts, user_valid_ts, user_test_ts: timestamps, for models with a time bias.
             The model reads the input items' timestamps plus now_ts, the time it predicts at.
@@ -92,10 +91,9 @@ def evaluate(
         l2_norm: score by cosine similarity, for models trained with L2 normalization (v9)
 
     Returns:
-        (HR@K, NDCG@K), each averaged over the users that have an item to rank in this mode
+        user -> rank of the held-out item, for the users that have an item to rank in this mode
         (every user on MovieLens; a history too short to hold one out has none, see data.py)
     """
-    hrs, ndcgs = [], []
     eval_max_len = max_len - 1
 
     # Pre-build all user sequences, timestamps, and ground truths
@@ -103,6 +101,8 @@ def evaluate(
     all_ts = []
     all_gts = []
     all_seens = []
+    all_users = []  # the users that have an item to rank
+    all_ranks = []
     has_timestamps = user_train_ts is not None and len(user_train_ts) > 0
 
     for user in range(1, num_users + 1):
@@ -137,6 +137,7 @@ def evaluate(
         # the last max_len the model reads. These are masked out of the ranking, as in
         # eSASRec (RecTools' filter_viewed). This assumes no repeat consumption, which
         # holds for MovieLens: a repeated ground truth would be masked and count as a miss.
+        all_users.append(user)
         all_gts.append(held_out[0])
         if mode == "valid":
             all_seens.append(set(user_train[user]))
@@ -199,15 +200,65 @@ def evaluate(
         # Written as "not <=" so a NaN score counts as higher: a model whose scores are NaN
         # ranks its targets last instead of first
         ranks = (~(scores_batch <= gt_scores.unsqueeze(1))).sum(dim=1)  # (batch_size,)
+        all_ranks.extend(ranks.cpu().tolist())
 
-        # Convert ranks to metrics
-        for rank in ranks.cpu().tolist():
-            hrs.append(1.0 if rank < topk else 0.0)
-            ndcgs.append((1.0 / math.log2(rank + 2)) if rank < topk else 0.0)
+    return dict(zip(all_users, all_ranks))
 
-    hr_at = sum(hrs) / num_ranked
-    ndcg_at = sum(ndcgs) / num_ranked
-    return hr_at, ndcg_at
+
+def hit_and_ndcg(rank: int, topk: int = 10) -> Tuple[float, float]:
+    """One user's HR@K and NDCG@K, from the rank of their held-out item (0 is the top)."""
+    if rank >= topk:
+        return 0.0, 0.0
+    return 1.0, 1.0 / math.log2(rank + 2)
+
+
+def hit_rate_and_ndcg(ranks: Iterable[int], topk: int = 10) -> Tuple[float, float]:
+    """HR@K and NDCG@K averaged over users, from the ranks rank_held_out() returns."""
+    hrs, ndcgs = zip(*(hit_and_ndcg(rank, topk) for rank in ranks))
+    return sum(hrs) / len(hrs), sum(ndcgs) / len(ndcgs)
+
+
+def evaluate(
+    model: Union[SASRec, HSTU],
+    user_train: Dict[int, List[int]],
+    user_valid: Dict[int, List[int]],
+    user_test: Dict[int, List[int]],
+    num_users: int,
+    num_items: int,
+    max_len: int,
+    device: torch.device,
+    mode: str = "valid",
+    topk: int = 10,
+    eval_batch_size: int = 256,
+    user_train_ts: Optional[Dict[int, List[int]]] = None,
+    user_valid_ts: Optional[Dict[int, List[int]]] = None,
+    user_test_ts: Optional[Dict[int, List[int]]] = None,
+    l2_norm: bool = False,
+) -> Tuple[float, float]:
+    """Full-catalog HR@K and NDCG@K on the validation or test split.
+
+    The arguments mean the same as in rank_held_out(); topk is K.
+
+    Returns:
+        (HR@K, NDCG@K), each averaged over the users that have an item to rank in this mode
+    """
+    ranks = rank_held_out(
+        model,
+        user_train,
+        user_valid,
+        user_test,
+        num_users,
+        num_items,
+        max_len,
+        device,
+        mode=mode,
+        eval_batch_size=eval_batch_size,
+        user_train_ts=user_train_ts,
+        user_valid_ts=user_valid_ts,
+        user_test_ts=user_test_ts,
+        l2_norm=l2_norm,
+    )
+    return hit_rate_and_ndcg(ranks.values(), topk)
 
 
 def demo(

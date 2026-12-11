@@ -55,7 +55,7 @@ A hand-picked test user, scored by v4 on ML-1M. The model never trains on the gr
 | `train_v7.py` | Relative position + time bias, from HSTU | ML-20M | Adds 4.1 points of HR@10 to SASRec, nearly all from time |
 | `train_v8.py` | HSTU's layer | ML-20M | Behind SASRec's layer with the same loss |
 | `train_v9.py` | HSTU's training recipe: L2 norm, temperature, negatives per position | ML-20M | Adds 0.9 points to HSTU and 0.6 to SASRec |
-| `train_v10.sh` | HSTU depth sweep (4/8/16 blocks) | ML-20M | Depth helps; SASRec with HSTU's bias and recipe keeps up |
+| `train_v10.sh` | HSTU depth sweep (4/8/16 blocks) | ML-20M | Depth helps; SASRec with HSTU's bias and recipe stays slightly ahead |
 
 Each version is runnable independently. Read v1-v10 in order for the full progression, or jump to any version. The terms in the table are defined in [CURRICULUM.md](CURRICULUM.md#terms).
 
@@ -96,9 +96,9 @@ Full-catalog test metrics on ML-20M (dim 256, 8 heads, 100 epochs, seed 42): eve
 
 From v7 on, the model reads the time each prediction is made (`now_ts`). MovieLens has no request times, so evaluation passes the held-out item's own timestamp, and part of what that adds comes from a quirk of the dataset ([below](#how-these-compare-with-published-results)). v5 and v6 don't use time; their rows come from v0.4.0 (commit `9bb88c6`), whose code gives the same results. The rows from v7 on ran at `b910df8`, tagged `v1.0.0-rc.1`.
 
-**When a gap counts.** Every row is one run. `compare.py` puts two kinds of noise on the gap between two runs: which users happen to be in the test set (about 0.09 points of HR@10 here), and which seed trained each model (a std of 0.08 points of HR@10, measured over seeds 42-44 of v7 + v9's recipe at 8 blocks). A gap counts when it is more than twice their combined std, about 0.3 points of HR@10 between two single runs; smaller gaps are ties. Design decisions are judged on validation, and nothing is picked on test ([how it works](CURRICULUM.md#reading-the-metrics)). [CURRICULUM.md](CURRICULUM.md) has the validation numbers and the ablations behind each step.
+**When a gap counts.** Every row is one run. `compare.py` puts two kinds of noise on the gap between two runs: which users happen to be in the test set (about 0.09 points of HR@10 here), and which seed trained each model (a std of 0.08 points, measured over seeds 42-44 of v9 and of v7 + v9's recipe at 8 blocks). A gap counts when it is more than twice their combined std, about 0.3 points of HR@10 between two single runs; smaller gaps are ties. Design decisions are judged on validation, and nothing is picked on test ([how it works](CURRICULUM.md#reading-the-metrics)). [CURRICULUM.md](CURRICULUM.md) has the validation numbers and the ablations behind each step.
 
-The main finding: SASRec with HSTU's relative bias and training recipe ⟨MAINCALL⟩. HSTU's layer on its own is behind SASRec's (v8 against v7). On ML-20M, HSTU's gains come from its bias, its recipe and depth.
+The main finding: SASRec with HSTU's relative bias and training recipe is slightly ahead of HSTU, at 8 blocks (by 0.45 points of test HR@10, averaged over three seeds each) and at 16 (by 0.6, one seed). HSTU's layer on its own is behind SASRec's (v8 against v7). On ML-20M, HSTU's gains come from its bias, its recipe and depth.
 
 ### How these compare with published results
 

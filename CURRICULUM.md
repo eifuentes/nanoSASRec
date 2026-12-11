@@ -74,7 +74,7 @@ In training, each position predicts the next item. E is never a training target,
 4. **Training noise** comes from extra seeds of one config: the std of its HR@10 across seeds (`--seed-std`). Each table row is one run, so a gap between two rows carries the seed noise of both, √2 times that std.
 5. The two noises are independent, so their variances add: std of the gap = √(standard error² + 2 x seed std²). A run is ahead when the gap is more than 2 of those, about a 95% interval. Otherwise we call it a tie.
 
-On ML-20M, test-set noise on a gap is about 0.09 points of HR@10 (138,493 users). Over seeds 42-44, v7 + v9's recipe at 8 blocks has a seed std of 0.08 points of HR@10 and 0.10 of NDCG@10 (validation and test pooled), and we use it for every config. Together, a gap between two single runs counts when it is more than about 0.3 points of HR@10, the rule of thumb these docs used before it was measured.
+On ML-20M, test-set noise on a gap is about 0.09 points of HR@10 (138,493 users). Over seeds 42-44 of two configs at 8 blocks, v9 and v7 + v9's recipe, the seed std is 0.08 points for both HR@10 and NDCG@10 (validation and test pooled; the two configs agree), and we use it for every config. Together, a gap between two single runs counts when it is more than about 0.3 points of HR@10, the rule of thumb these docs used before it was measured, or 0.25 of NDCG@10. With k seeds of each config, compare their means: the seed term shrinks to 2 x seed std² / k.
 
 Design decisions are judged on validation. Test only describes the gaps a table reports; nothing is picked on it. Two caveats: a seed std from 3 seeds is a rough estimate (the true one could be half or several times as large), and across the 11 comparisons in these docs, one could come out "ahead" by chance at 95%.
 
@@ -667,7 +667,15 @@ HSTU's ML-20M setup uses 128 negatives. v9 uses 256, eSASRec's number, which did
 | v9 (+ training recipe) | 0.3671 | 0.2243 |
 | v7 + v9's recipe | **0.3713** | **0.2259** |
 
-The recipe adds 0.9 points to HSTU (1.3 on validation: 0.4047 against 0.3913). It isn't specific to HSTU: v7 trained the same way (`--negatives position --temperature 0.05 --l2-norm`) gains 0.6 on test and 0.8 on validation over v7, and ends 0.4 points ahead of v9 on test and 0.3 on validation (0.4080 against 0.4047). ⟨V9CALL⟩ Drawing negatives per position costs time: about 310s per epoch for v9 against 255s for v8 on an A10.
+The recipe adds 0.9 points to HSTU (1.3 on validation: 0.4047 against 0.3913). It isn't specific to HSTU: v7 trained the same way (`--negatives position --temperature 0.05 --l2-norm`) gains 0.6 on test and 0.8 on validation over v7, and ends 0.4 points ahead of v9 on test and 0.3 on validation (0.4080 against 0.4047). That is close to the noise for single runs, so both ran with seeds 43 and 44 too:
+
+| 8 blocks, seeds 42 / 43 / 44 | Validation HR@10 | Test HR@10 | Test NDCG@10 |
+|------------------------------|------------------|------------|--------------|
+| v9 | 0.4047 / 0.4033 / 0.4049 | 0.3671 / 0.3674 / 0.3684 | 0.2243 / 0.2241 / 0.2248 |
+| v7 + v9's recipe | 0.4080 / 0.4082 / 0.4096 | 0.3713 / 0.3726 / 0.3726 | 0.2259 / 0.2282 / 0.2279 |
+| Gap of the means | +0.43 | +0.45 | +0.29 |
+
+Over three seeds each, SASRec's block with the recipe is ahead of HSTU's, slightly but beyond the noise (about 0.22 points of HR@10 for means of 3; validation NDCG@10 too, +0.22). Drawing negatives per position costs time: about 310s per epoch for v9 against 255s for v8 on an A10.
 
 ## v10: Depth
 
@@ -693,7 +701,7 @@ Test HR@10 / NDCG@10:
 | 16 | 0.3251 / 0.1928 | **0.3833 / 0.2353** | 0.3777 / 0.2324 |
 
 - **Depth helps HSTU.** v9 gains 1.9 points from 4 to 8 blocks and 1.1 from 8 to 16 (2.2 and 1.1 on validation), both beyond the noise. At 16 blocks its validation HR@10 had nearly stopped improving after epoch 80 (0.4149, then 0.4152 at epoch 100).
-- **SASRec keeps up.** With HSTU's bias and loss, SASRec's block ⟨V9CALL8⟩ at 8 blocks and is ahead at 16: 0.6 points of HR@10 on test and on validation (0.4212 against 0.4152). On NDCG@10 the 16-block gap is a tie (0.29 points on test, 0.24 on validation).
+- **SASRec stays slightly ahead.** With HSTU's bias and loss, SASRec's block is slightly ahead of HSTU at 8 blocks (over three seeds each, v9) and at 16: 0.6 points of HR@10 on test and on validation (0.4212 against 0.4152). On NDCG@10 it is ahead on test (0.29 points) and ties on validation (0.24).
 - **So HSTU's gains here come from its relative bias, its training recipe and depth, not from its layer.** Each of the three also works on SASRec.
 
 **HSTU's shape.** At 4 blocks, HSTU's 4 heads of 64 dimensions edged 8 heads of 32 (validation HR@10 0.3615 against 0.3588 at epoch 70, before time gaps were measured from "now"), a tie under the noise. At 8 blocks, 8 heads were clearly ahead (v8).

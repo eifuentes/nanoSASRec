@@ -76,7 +76,7 @@ In training, each position predicts the next item. E is never a training target,
 2. For each user, take the difference d between the two runs' HR@10 (1 - 1, 1 - 0, 0 - 1 or 0 - 0). Its mean is exactly the gap in the table. Both runs see the same users, so the many users both get right or both miss cancel out; this is called a paired comparison.
 3. **Test-set noise** is the standard error of that mean, std(d) / √n. With `--bootstrap`, resampling the users gives the same interval, as a check.
 4. **Training noise** comes from extra seeds of one config: the standard deviation (std) of its HR@10 across seeds (`--seed-std`). Each table row is one run, so a gap between two rows carries the seed noise of both, √2 times that std.
-5. The two noises are independent, so their variances add: std of the gap = √(standard error² + 2 x seed std²). A run is ahead when the gap is more than 2 of those, about a 95% interval. Otherwise we call it a tie.
+5. We treat the two noises as independent, so their variances add: std of the gap = √(standard error² + 2 x seed std²). A run is ahead when the gap is more than 2 of those, about a 95% interval. Otherwise we call it a tie.
 
 On ML-20M, test-set noise on a gap is about 0.09 points of HR@10 (138,493 users). Over seeds 42-44 of two configs at 8 blocks, v9 and v7 + v9's recipe, the seed std is 0.08 points of HR@10 (the two configs agree) and about the same for NDCG@10, validation and test pooled, and we use it for every config. Together, a gap between two single runs counts when it is more than about 0.3 points of HR@10 or 0.25 of NDCG@10. With k seeds of each config, compare their means: the seed term shrinks to 2 x seed std² / k, which for 3 seeds puts the bar at about 0.22 points of HR@10 and 0.16 of NDCG@10.
 
@@ -548,7 +548,7 @@ What follows from this:
 
 - **The same-second gain above is partly this order**, not only knowing that two ratings were saved together.
 - **Every ML-20M number on a split that keeps file order carries it**, ours and eSASRec's, from v5 on, and the time-aware ones most, because a gap of 0 is what tells the model it is inside such a group.
-- **HSTU's own preprocessing doesn't keep the order of ties**, which is one reason its published numbers sit below ours ([README](README.md#how-these-compare-with-published-results)).
+- **HSTU's own preprocessing doesn't keep the order of ties**, which is likely one reason its published numbers sit below ours ([README](README.md#how-these-compare-with-published-results)).
 - **SASRec's lead over HSTU doesn't come from it.** v7 with the recipe is ahead of v9 among everyone else (0.6 points) and with the groups shuffled (0.5), and level with it among the same-second users.
 - **For your own data:** check what order events with the same timestamp arrive in. If the order carries something a live system wouldn't have, shuffle them before splitting.
 

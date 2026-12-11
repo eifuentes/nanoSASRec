@@ -17,7 +17,7 @@ The method, for runs A and B (v6+ scripts) on the same data:
        t-test; with --bootstrap, resampling the users gives the same interval (a check).
     4. Training noise: --seed-std is the std of one config's metric over seeds. Each row in a
        table is one run, so a gap between two rows carries the seed noise of both: sqrt(2) x std.
-    5. The two are independent, so their variances add: std of the gap = sqrt(se^2 + 2 x seed^2).
+    5. Treating the two as independent, their variances add: std of the gap = sqrt(se^2 + 2 x seed^2).
        A run is "ahead" when the gap is more than 2 of those (about a 95% interval); otherwise
        the two "tie".
 

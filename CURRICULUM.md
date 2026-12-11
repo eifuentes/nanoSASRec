@@ -66,6 +66,16 @@ In training, each position predicts the next item. E is never a training target,
 
 **NDCG@10 (Normalized Discounted Cumulative Gain):** Not just "did it make the top 10?" but "how high?" A hit at rank r scores 1/log2(r+1): 1.0 at rank 1, 0.63 at rank 2, 0.39 at rank 5 and 0.29 at rank 10. So moving from rank 3 to rank 1 counts far more than moving from rank 10 to rank 8, which matches how people use a list: they click the first few results. An NDCG@10 of 0.20 with HR@10 around 0.34 means that when the ground truth makes the top 10, it lands around rank 2-3 on average.
 
+**Is a gap real, or noise?** Every number in a results table is noisy in two ways. The test users happen to be these users, and other users like them would give a slightly different number. And another seed trains a slightly different model. `compare.py` checks a gap between two finished runs (v6+) in five steps:
+
+1. Rank every user's held-out item with each run's last checkpoint, as training does.
+2. For each user, take the difference d between the two runs' HR@10 (1 - 1, 1 - 0, 0 - 1 or 0 - 0). Its mean is exactly the gap in the table. Both runs see the same users, so the many users both get right or both miss cancel out; this is called a paired comparison.
+3. **Test-set noise** is the standard error of that mean, std(d) / √n. With `--bootstrap`, resampling the users gives the same interval, as a check.
+4. **Training noise** comes from extra seeds of one config: the std of its HR@10 across seeds (`--seed-std`). Each table row is one run, so a gap between two rows carries the seed noise of both, √2 times that std.
+5. The two noises are independent, so their variances add: std of the gap = √(standard error² + 2 x seed std²). A run is ahead when the gap is more than 2 of those, about a 95% interval. Otherwise we call it a tie.
+
+Design decisions are judged on validation. Test only describes the gaps a table reports; nothing is picked on it. Two caveats: a seed std from 3 seeds is a rough estimate, and across about 8 comparisons at 95%, one could come out "ahead" by chance.
+
 ## v1: Vanilla SASRec + BCE Loss
 
 ### Run

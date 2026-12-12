@@ -5,8 +5,8 @@ authors:
   - family-names: "Fuentes"
     given-names: "Emmanuel"
 type: software
-version: "1.0.0rc2"
-date-released: "2026-12-10"
+version: "1.0.0rc3"
+date-released: "2026-12-12"
 url: "https://github.com/eifuentes/nanoSASRec"
 repository-code: "https://github.com/eifuentes/nanoSASRec"
 license: MIT

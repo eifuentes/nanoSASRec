@@ -111,7 +111,12 @@ def resume(
     run name leaves out arguments at their defaults, so a run written before a default
     changed has the same name as a new run with the new default; this stops it resuming.
     """
-    for path in sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True):
+    paths = sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True)
+    if args is not None:
+        # A longer run of the same command may have saved later epochs here. A run asked for
+        # fewer epochs must not load them, or it would report their metrics as its own.
+        paths = [p for p in paths if _epoch_of(p) <= args.epochs]
+    for path in paths:
         try:
             # weights_only=False because the RNG states include NumPy arrays and tuples.
             # These are files this code wrote, not untrusted downloads.
@@ -130,16 +135,28 @@ def resume(
     return 0
 
 
+def _epoch_of(path: str) -> int:
+    """The number of completed epochs in a checkpoint's file name, e.g. 50 for epoch_0050.pt."""
+    return int(os.path.basename(path)[len("epoch_") : -len(".pt")])
+
+
 def _check_same_args(path: str, saved: dict, current: dict):
-    """Raise if an argument that changes the weights has a different value than when `path` was saved."""
+    """Raise if `path` was saved with arguments that change the weights and differ from the current ones.
+
+    That covers an argument whose value changed and one the script no longer has: a checkpoint
+    from an older version of the code may have trained a different model under the same run name.
+    """
     changed = {
         k: (saved[k], current[k])
         for k in saved.keys() & current.keys()
         if k not in ARGS_EXCLUDED_FROM_RUN_HASH and saved[k] != current[k]
     }
-    if changed:
-        details = ", ".join(f"{k}: {old!r} -> {new!r}" for k, (old, new) in sorted(changed.items()))
+    removed = sorted(k for k in saved.keys() - current.keys() if k not in ARGS_EXCLUDED_FROM_RUN_HASH)
+    if changed or removed:
+        details = [f"{k}: {old!r} -> {new!r}" for k, (old, new) in sorted(changed.items())]
+        details += [f"{k}: {saved[k]!r} -> no longer an argument" for k in removed]
         raise ValueError(
-            f"{path} was saved with different arguments ({details}), probably because a default "
-            "changed. Delete its run directory or pass a new --checkpoint-dir to start fresh."
+            f"{path} was saved with different arguments ({', '.join(details)}), probably because a "
+            "default changed or the code is newer than the checkpoint. Delete its run directory or "
+            "pass a new --checkpoint-dir to start fresh."
         )

@@ -59,6 +59,8 @@ def train(script, extra, data_dir, ckpt, monkeypatch, capsys):
         (("train_v6.py", []), ("train_v8.py", [])),
         (("train_v7.py", ["--l2-norm"]), ("train_v9.py", [])),
         (("train_v11.py", []), ("train_v7.py", ["--rel-time-bias", "none"])),
+        # flags that add no parameters: a model rebuilt without them would load and score differently
+        (("train_v8.py", ["--init", "sasrec", "--no-input-norm"]), ("train_v7.py", ["--ffn-activation", "gelu"])),
     ],
 )
 def test_compare_reproduces_each_runs_own_test_metrics(a, b, tiny_data_dir, tmp_path, monkeypatch, capsys):

@@ -69,9 +69,10 @@ def test_a_split_file_from_before_the_split_option_asks_for_a_rerun(tiny_data_di
         runpy.run_path(str(REPO / "train_v6.py"), run_name="__main__")
 
 
-def test_git_sha_comes_from_the_launching_machine_on_modal(monkeypatch):
+@pytest.mark.parametrize("module", ["sasrec", "train_v4"])  # v4 and v5 use train_v4.py's own copy
+def test_git_sha_comes_from_the_launching_machine_on_modal(module, monkeypatch):
     # Modal's image has no .git, so remote.py passes the launching commit in an environment variable
-    from sasrec import get_git_sha
+    get_git_sha = __import__(module).get_git_sha
 
     monkeypatch.setenv("NANOSASREC_GIT_SHA", "abc1234-dirty")
     assert get_git_sha() == "abc1234-dirty"

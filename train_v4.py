@@ -1,14 +1,14 @@
 """
-train_v4.py - SASRec architecture refinements + Sampled Softmax reintroduced
+train_v4.py - SASRec implementation refinements + Sampled Softmax reintroduced
 
 Single-file implementation, like v1-v3, and the last one: v5 runs this script on ML-20M,
 and v6+ import the shared sasrec/ package instead.
 
-Implementation refinements: truncated normal weight init, reversed positional
+Implementation refinements: normal weight init with std 1/sqrt(d), reversed positional
 embeddings, registered causal mask buffer, configurable feed-forward network, attention dropout.
 Also new in v4: full-catalog evaluation, resumable checkpoints, and two flags that rewire
 each attention block (--attention-block-residual-from, --attention-block-kv-from) to
-compare pre-LN with the SASRec authors' released code (CURRICULUM v4 and v5, issue #32).
+compare pre-LN with the SASRec authors' released code (CURRICULUM v4 and v5).
 Loss function unchanged from v2 (Sampled Softmax), reintroduced.
 
 Run using the command: `uv run python train_v4.py --epochs 200 --eval-every 20`
@@ -16,8 +16,8 @@ Be sure to specify the device you want to run on using the --device argument.
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
-    - Huang, 2025 (arxiv: 2504.09596) - positional embedding alignment
-    - D'Ercoli et al., 2025 (arxiv: 2506.14692) - implementation details that move metrics
+    - Huang, 2025 (arxiv: 2504.09596) - positions counted back from the predicted item
+    - D'Ercoli et al., 2025 (arxiv: 2506.14692) - SASRec re-implemented on a common codebase
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - Sampled Softmax loss
     - Krichene & Rendle, KDD 2020 - sampled evaluation metrics are inflated
 """
@@ -53,10 +53,21 @@ def set_seed(seed: int):
 
 
 def get_git_sha() -> str:
-    """Get current git SHA for experiment tracking."""
+    """The short git SHA of the code that is running, printed at the top of every training log.
+
+    It ends in "-dirty" when tracked files have uncommitted changes, because then the SHA alone
+    doesn't say what ran. Modal's containers have no .git, so remote.py passes the launching
+    machine's SHA in NANOSASREC_GIT_SHA.
+    """
+    if os.environ.get("NANOSASREC_GIT_SHA"):
+        return os.environ["NANOSASREC_GIT_SHA"]
     try:
-        result = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5)
-        return result.stdout.strip() if result.returncode == 0 else "unknown"
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5)
+        if sha.returncode != 0:
+            return "unknown"
+        # exit code 1 means tracked files differ from HEAD (new, untracked files don't count)
+        dirty = subprocess.run(["git", "diff", "--quiet", "HEAD"], capture_output=True, timeout=5).returncode == 1
+        return sha.stdout.strip() + ("-dirty" if dirty else "")
     except Exception:
         return "unknown"
 
@@ -186,14 +197,18 @@ def sample_batch(
 
 
 def init_weights(module: nn.Module, embedding_dim: int):
-    """Truncated normal init with std 1/sqrt(d), for embeddings and linear layers.
+    """Normal init with std 1/sqrt(d), for embeddings and linear layers.
 
     PyTorch draws embeddings from N(0, 1). The model scores an item by a dot product of the final
     output (LayerNorm-ed, so about unit scale per feature) with the item's embedding, so with
     N(0, 1) embeddings the scores start with a std of about sqrt(d), around 7 at d = 50. The
     softmax over the target and its negatives then starts far from chance: v2's first-epoch loss
-    is 18.3, against 5.55 for uniform guessing. std 1/sqrt(d) starts the scores near unit scale.
+    is 17.8, against 5.55 for uniform guessing. std 1/sqrt(d) starts the scores near unit scale.
     LayerNorm weights start at 1 and biases at 0; the padding row stays zero.
+
+    The call is trunc_normal_, but nothing is cut: its default cutoffs, a=-2 and b=2, are absolute
+    values, not multiples of std. At std 1/sqrt(50) = 0.14 they sit 14 std out, so this is a plain
+    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std.)
     """
     std = 1.0 / (embedding_dim**0.5)
     if isinstance(module, nn.Embedding):
@@ -337,11 +352,11 @@ class AttentionBlock(nn.Module):
 
         super().__init__()
 
-        # How the block is wired (CURRICULUM v4 and v5, issue #32). Each sublayer (attention, then the
+        # How the block is wired (CURRICULUM v4 and v5). Each sublayer (attention, then the
         # feed-forward network) normalizes its input x, transforms it, and adds the result back:
         #     pre-LN, the defaults:   x + sublayer(LayerNorm(x))
         # That is the formula in the SASRec paper (Kang & McAuley 2018, Section III-C). The authors'
-        # released code (kang205/SASRec) changes two wires, and each flag here flips one of them:
+        # released code changes two wires, and each flag here flips one of them:
         #   residual_from="normed": add the output back onto LayerNorm(x) instead of x, for both
         #     sublayers. The residual stream is then re-normalized at every block.
         #   kv_from="input": attention's keys and values read x; only the queries read LayerNorm(x).
@@ -373,7 +388,8 @@ class AttentionBlock(nn.Module):
         """x: (batch_size, seq_len, embedding_dim) -> the same shape."""
         normed = self.norm_attn(x)
         y = self.attn(normed, mask=mask, key_value_input=x if self.is_kv_from_input else None)
-        # apply attention dropout
+        # dropout on the attention sublayer's output (the dropout on the attention weights, new in
+        # v4, is inside SelfAttention)
         y = self.dropout_attn(y)
         # residual connection: add the input back so gradients can flow without going through attention.
         # pre-LN adds back x itself, so nothing inside the stack ever rescales the residual stream.
@@ -448,11 +464,13 @@ class SASRec(nn.Module):
         # convert item IDs to dense vectors
         item_embeddings = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
         # convert item positions to dense vectors
-        # NOTE: Reversed positional indexing (Huang 2025, arxiv: 2504.09596): index 0 is the
-        # most recent position, the one that predicts. Here every sequence is left-padded to the
-        # same length, so forward indexing already gives the prediction a fixed slot (the last),
-        # and the two schemes are the same table with its rows relabeled. Reversal matters when
-        # sequence lengths vary, e.g. with right padding or unpadded batches.
+        # NOTE: Reversed positional indexing: index 0 is the most recent position, the one that
+        # predicts. Huang (2025, arxiv: 2504.09596) argues positions should count back from the
+        # item being predicted; reversing the window does that for the last position. Here every
+        # sequence is left-padded to the same length, so forward indexing already gives the
+        # prediction a fixed slot (the last), and the two schemes are the same table with its rows
+        # relabeled. Reversal matters when sequence lengths vary, e.g. with right padding or
+        # unpadded batches.
         positions = torch.arange(seq_len - 1, -1, -1, device=x.device)
         position_embeddings = self.position_embedding_table(positions)  # (seq_len, embedding_dim)
         # add them together
@@ -490,7 +508,7 @@ def evaluate(
     mode="test" ranks the last item given the train + valid history.
 
     The ground truth is ranked against every item in the catalog except the ones
-    already in the user's input history. v1-v3 ranked it against 100 sampled
+    already in the user's history (all of it, not only the items the model reads). v1-v3 ranked it against 100 sampled
     negatives instead, which inflates metrics and can change which model looks
     better (Krichene & Rendle, KDD 2020).
     """
@@ -515,7 +533,7 @@ def evaluate(
 
         # seen = every item the user interacted with before the ground truth, not only
         # the last max_len the model reads. These are masked out of the ranking, as in
-        # eSASRec (RecTools' filter_viewed). This assumes no repeat consumption, which
+        # eSASRec (Tikhonovich et al. 2025). This assumes no repeat consumption, which
         # holds for MovieLens: a repeated ground truth would be masked and count as a miss.
         if mode == "valid":
             all_gts.append(user_valid[user][0])
@@ -556,12 +574,14 @@ def evaluate(
             torch.tensor(seen_cols, dtype=torch.long, device=device),
         ] = float("-inf")
 
-        # Rank of the ground truth = how many items score strictly higher than it
+        # Rank of the ground truth = how many other items score at least as high as it. A tie
+        # counts against the model, so a model that gives every item the same score ranks its
+        # targets last, not first.
         gt_indices = torch.tensor(batch_gts, dtype=torch.long, device=device) - 1  # item id -> column
         gt_scores = scores_batch[torch.arange(end - start, device=device), gt_indices]  # (batch_size,)
-        # Written as "not <=" so a NaN score counts as higher: a model whose scores are NaN
-        # ranks its targets last instead of first
-        ranks = (~(scores_batch <= gt_scores.unsqueeze(1))).sum(dim=1)  # (batch_size,)
+        # Written as "not <" so a NaN score counts as higher too. The count includes the ground
+        # truth itself (it is not below its own score), hence the - 1.
+        ranks = (~(scores_batch < gt_scores.unsqueeze(1))).sum(dim=1) - 1  # (batch_size,)
 
         # Convert ranks to metrics
         for rank in ranks.cpu().tolist():
@@ -688,7 +708,12 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
     out arguments at their defaults, so a run written before a default changed has the same
     name as a new run with the new default; this stops it resuming.
     """
-    for path in sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True):
+    paths = sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True)
+    # A longer run of the same command may have saved later epochs here (v5 extends its 50-epoch
+    # runs to 100). A run asked for fewer epochs must not load them, or it would report their
+    # metrics as its own. A checkpoint's file name is epoch_XXXX.pt.
+    paths = [p for p in paths if int(os.path.basename(p)[len("epoch_") : -len(".pt")]) <= args.epochs]
+    for path in paths:
         try:
             # weights_only=False because the RNG states include NumPy arrays and tuples.
             # These are files this code wrote, not untrusted downloads.
@@ -696,16 +721,21 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
         except Exception as e:  # e.g. a file cut short by a crash outside the rename window
             print(f"WARNING: skipping unreadable checkpoint {path}: {e}")
             continue
+        saved, current = state["args"], vars(args)
         changed = {
-            k: (state["args"][k], v)
-            for k, v in vars(args).items()
-            if k in state["args"] and k not in ARGS_EXCLUDED_FROM_RUN_HASH and state["args"][k] != v
+            k: (saved[k], current[k])
+            for k in saved.keys() & current.keys()
+            if k not in ARGS_EXCLUDED_FROM_RUN_HASH and saved[k] != current[k]
         }
-        if changed:
-            details = ", ".join(f"{k}: {old!r} -> {new!r}" for k, (old, new) in sorted(changed.items()))
+        # an argument this script no longer has: the checkpoint comes from older code
+        removed = sorted(k for k in saved.keys() - current.keys() if k not in ARGS_EXCLUDED_FROM_RUN_HASH)
+        if changed or removed:
+            details = [f"{k}: {old!r} -> {new!r}" for k, (old, new) in sorted(changed.items())]
+            details += [f"{k}: {saved[k]!r} -> no longer an argument" for k in removed]
             raise ValueError(
-                f"{path} was saved with different arguments ({details}), probably because a default "
-                "changed. Delete its run directory or pass a new --checkpoint-dir to start fresh."
+                f"{path} was saved with different arguments ({', '.join(details)}), probably because a "
+                "default changed or the code is newer than the checkpoint. Delete its run directory or "
+                "pass a new --checkpoint-dir to start fresh."
             )
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])  # moves optimizer state to the parameters' device
@@ -738,7 +768,12 @@ def main():
     parser.add_argument("--dataset", type=str, default="ml-1m", choices=DATASETS, help="Dataset to use")
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
     parser.add_argument("--batch-size", type=int, default=128, help="Number of examples per batch")
-    parser.add_argument("--max-len", type=int, default=200, help="Max sequence length per user")
+    parser.add_argument(
+        "--max-len",
+        type=int,
+        default=200,
+        help="Items kept per user: the model reads the last max_len - 1 and predicts the next",
+    )
     parser.add_argument("--dropout", type=float, default=0.2, help="Dropout rate")
     parser.add_argument("--dim", type=int, default=50, help="Embedding dimension size")
     parser.add_argument(
@@ -820,7 +855,7 @@ def main():
     model = model.to(device)
 
     # create and setup Adam optimizer
-    # betas=(0.9, 0.98) from original Transformer paper, PyTorch default is (0.9, 0.999)
+    # betas=(0.9, 0.98) from Vaswani et al. (2017), PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
     # an "epoch" is num_users // batch_size batches of randomly drawn users: about one pass, not each user exactly once
     batches_per_epoch = num_users // args.batch_size
@@ -872,7 +907,7 @@ def main():
                 output_embedding_seq, neg_embedding_seq.transpose(1, 2)
             )  # size(batch_size, seq_len, num_negs)
 
-            # Calculate Sampled Softmax Loss (SSML)
+            # Calculate Sampled Softmax (SSM) loss
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
             # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
             # about 88, and inf / inf gives NaN. This won't happen in early training but could in
@@ -892,7 +927,7 @@ def main():
             # loss = torch.logsumexp(logits_seq, dim=-1) - pos_logits_seq
             # -----
 
-            # Apply mask to remove sequences that have padding values as positive targets
+            # Apply mask to remove positions that have padding values as positive targets
             # which are invalid targets and add noise to the loss signal
             # Example:
             # original (padded):  [0, 0, 0, A, B, C]

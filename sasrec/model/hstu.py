@@ -11,14 +11,15 @@ The HSTU layer (Zhai et al. 2024), as used for the paper's ML-20M numbers:
 Compared with SASRec's block:
     - SiLU replaces softmax, so attention weights don't have to sum to 1
     - a LayerNorm after attention keeps the unnormalized output in range
-    - the U gate replaces the feed-forward network. U is computed from the block's input,
-      the same kind of gate as LiGR's (CURRICULUM v6), so there is no ReZero by default
+    - the U gate replaces the feed-forward network. U is computed from the block's input, like
+      the gate in eSASRec's layer (CURRICULUM v6), so there is no ReZero by default
     - the input is item_embedding * sqrt(d) plus learned absolute positions, and the
       relative bias (bias.py) is learned per layer and shared across heads
 
-The differences from nanoSASRec's earlier HSTU that mattered are arguments, so each can be
-switched back on its own (CURRICULUM v8 also lists the ones that didn't). The defaults are HSTU's,
-except that the model ends in a LayerNorm until v9 replaces it with L2 normalization.
+Six details are arguments, so each can be switched to an alternative and tested on its own
+(CURRICULUM v8, which also lists four more that made no difference and have no argument). The
+defaults are HSTU's, except that the model ends in a LayerNorm until v9 replaces it with L2
+normalization.
 
 References:
     - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU architecture
@@ -46,8 +47,8 @@ class HSTULayer(nn.Module):
     """One HSTU layer: pointwise SiLU attention whose output is gated by U(X).
 
     Takes the place of a whole Transformer block, attention and feed-forward network together.
-    The arguments past relative_bias switch single details back to nanoSASRec's earlier HSTU,
-    for the ablations in CURRICULUM v8; their defaults are HSTU's.
+    The arguments past relative_bias switch single details to an alternative, for the ablations
+    in CURRICULUM v8; their defaults are HSTU's.
     """
 
     def __init__(
@@ -55,7 +56,6 @@ class HSTULayer(nn.Module):
         embedding_dim: int,
         num_heads: int,
         dropout_rate: float,
-        max_seq_len: int,
         relative_bias: Optional[RelativeAttentionBias] = None,
         input_norm: bool = True,
         residual_gate: Literal["none", "rezero"] = "none",
@@ -72,7 +72,7 @@ class HSTULayer(nn.Module):
 
         # LayerNorm on the block's input, so the projections never read the raw residual stream
         # (the wiring that breaks SASRec in v5). HSTU's has no learned scale or shift.
-        # input_norm=False projects the raw stream, as nanoSASRec v0.3's HSTU did.
+        # input_norm=False projects the raw stream instead.
         self.input_norm = (
             nn.LayerNorm(embedding_dim, eps=HSTU_NORM_EPS, elementwise_affine=norm_affine)
             if input_norm
@@ -81,7 +81,7 @@ class HSTULayer(nn.Module):
         # one projection for the gate (U), value (V), query (Q) and key (K), split apart after φ1
         self.uvqk_proj = nn.Linear(in_features=embedding_dim, out_features=4 * embedding_dim, bias=False)
         if phi1 == "swish-layernorm":
-            # nanoSASRec v0.3's φ1: h * sigmoid(LayerNorm(h)) over all four projections together
+            # the alternative φ1: h * sigmoid(LayerNorm(h)) over all four projections together
             self.uvqk_norm = nn.LayerNorm(4 * embedding_dim)
         # this layer's own relative bias, shared by its heads, as in HSTU (None for no bias)
         self.relative_bias = relative_bias
@@ -144,7 +144,9 @@ class HSTULayer(nn.Module):
         # up to n weights in range. The LayerNorm after attention undoes a constant scale, and
         # leaving it out made no difference (CURRICULUM v8)
         attn_weights = attn_weights / seq_len
-        # zero out future and padding keys, so they add nothing to the weighted sum
+        # zero out future and padding keys, so they add nothing to the weighted sum. Softmax
+        # attention masks before the activation (a score of -inf becomes a weight of 0); SiLU has
+        # no such trick, so the weights themselves are set to 0 after it
         attn_weights = attn_weights.masked_fill(mask, 0.0)
 
         # weighted combination of each position's value, then merge the heads back
@@ -176,7 +178,7 @@ class HSTU(nn.Module):
             its heads; "none" turns either off
         abs_pos_emb: add learned absolute position embeddings to the input
         input_norm, init, residual_gate, norm_affine, phi1: single details that can be switched
-            back to nanoSASRec's earlier HSTU (train_v8.py flags, CURRICULUM v8)
+            to an alternative (train_v8.py flags, CURRICULUM v8)
         final_norm: end in a LayerNorm (v8). v9 turns it off and L2-normalizes in the loss instead.
     """
 
@@ -234,7 +236,6 @@ class HSTU(nn.Module):
                     embedding_dim=embedding_dim,
                     num_heads=num_heads,
                     dropout_rate=dropout_rate,
-                    max_seq_len=max_seq_len,
                     relative_bias=make_bias(),
                     input_norm=input_norm,
                     residual_gate=residual_gate,
@@ -255,7 +256,7 @@ class HSTU(nn.Module):
 
     def _init_weights(self):
         if self.init_scheme == "sasrec":
-            # nanoSASRec v0.3: truncated normal with std 1/sqrt(d) everywhere (v4), no input scaling
+            # the alternative: v4's init, std 1/sqrt(d) everywhere, and no input scaling
             self.apply(lambda m: init_weights(m, self.embedding_dim))
             return
         # HSTU's init (the module defaults cover the LayerNorms and the output projection's bias)
@@ -292,14 +293,20 @@ class HSTU(nn.Module):
             item's embedding
         """
         batch_size, seq_len = x.size()
+        if self.rel_time_bias != "none" and timestamps is None:
+            # without this, the time bias would be left out silently and the scores would differ
+            raise ValueError(
+                "this model has a time bias, so it needs timestamps (or build it with rel_time_bias='none')"
+            )
         # True for real items, False for padding (sequences are padded on the left)
         valid = x != 0  # (batch_size, seq_len)
 
         # convert item IDs to dense vectors
         h = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
         if self.init_scheme == "hstu":
-            # HSTU scales the item embeddings by sqrt(d): with std 0.02 and d = 256 they enter
-            # the residual stream at about 0.32 per feature, large next to each layer's first outputs
+            # HSTU scales the item embeddings by sqrt(d): with std 0.02 (0.018 after the cut at
+            # 2 std) and d = 256 they enter the residual stream at about 0.28 per feature, large
+            # next to each layer's first outputs
             h = h * math.sqrt(self.embedding_dim)
         if self.abs_pos_emb:
             # forward positions: 0 is the oldest item the model reads. HSTU's sequences are padded
@@ -316,7 +323,7 @@ class HSTU(nn.Module):
 
         # bucket the time gaps once, shared by every layer's bias
         time_buckets = None
-        if self.rel_time_bias != "none" and timestamps is not None:
+        if self.rel_time_bias != "none":
             assert timestamps.size(1) == seq_len + 1, "timestamps needs each item's time, then now_ts"
             time_buckets = bucket_time(time_gaps(timestamps), self.rel_time_bias)  # (batch_size, seq_len, seq_len)
 

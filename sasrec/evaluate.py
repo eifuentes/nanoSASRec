@@ -135,7 +135,7 @@ def rank_held_out(
 
         # seen = every item the user interacted with before the ground truth, not only
         # the last max_len the model reads. These are masked out of the ranking, as in
-        # eSASRec (RecTools' filter_viewed). This assumes no repeat consumption, which
+        # eSASRec (Tikhonovich et al. 2025). This assumes no repeat consumption, which
         # holds for MovieLens: a repeated ground truth would be masked and count as a miss.
         all_users.append(user)
         all_gts.append(held_out[0])
@@ -194,12 +194,14 @@ def rank_held_out(
             torch.tensor(seen_cols, dtype=torch.long, device=device),
         ] = float("-inf")
 
-        # Rank of the ground truth = how many items score strictly higher than it
+        # Rank of the ground truth = how many other items score at least as high as it. A tie
+        # counts against the model, so a model that gives every item the same score ranks its
+        # targets last, not first.
         gt_indices = torch.tensor(batch_gts, dtype=torch.long, device=device) - 1  # item id -> column
         gt_scores = scores_batch[torch.arange(end - start, device=device), gt_indices]  # (batch_size,)
-        # Written as "not <=" so a NaN score counts as higher: a model whose scores are NaN
-        # ranks its targets last instead of first
-        ranks = (~(scores_batch <= gt_scores.unsqueeze(1))).sum(dim=1)  # (batch_size,)
+        # Written as "not <" so a NaN score counts as higher too. The count includes the ground
+        # truth itself (it is not below its own score), hence the - 1.
+        ranks = (~(scores_batch < gt_scores.unsqueeze(1))).sum(dim=1) - 1  # (batch_size,)
         all_ranks.extend(ranks.cpu().tolist())
 
     return dict(zip(all_users, all_ranks))

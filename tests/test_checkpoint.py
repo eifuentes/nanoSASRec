@@ -36,6 +36,7 @@ def _parser(**extra_flags):
     parser.add_argument("--dataset", default="ml-1m")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--num-negatives", type=int, default=128)
+    parser.add_argument("--epochs", type=int, default=3)
     for flag, default in extra_flags.items():
         parser.add_argument(f"--{flag}", default=default)
     return parser
@@ -73,6 +74,32 @@ def test_resume_refuses_a_checkpoint_written_under_an_old_default(tmp_path):
     assert checkpoint.resume(str(tmp_path), model, optimizer, old.parse_args([])) == 1
 
 
+def test_resume_refuses_a_checkpoint_with_an_argument_the_script_no_longer_has(tmp_path):
+    # A removed flag isn't in the run name either: a default run from older code gets the same
+    # name as a default run now, though it may have trained a different model.
+    old, new = _parser(), _parser()
+    old.add_argument("--time-bias-from", type=str, default="own")
+    assert checkpoint.run_dir("ckpt", old, old.parse_args([])) == checkpoint.run_dir("ckpt", new, new.parse_args([]))
+    model = torch.nn.Linear(2, 2)
+    optimizer = torch.optim.Adam(model.parameters())
+    checkpoint.save(str(tmp_path), 1, model, optimizer, old.parse_args([]))
+    with pytest.raises(ValueError, match="time_bias_from: 'own' -> no longer an argument"):
+        checkpoint.resume(str(tmp_path), model, optimizer, new.parse_args([]))
+
+
+def test_resume_ignores_checkpoints_past_the_requested_epochs(tmp_path):
+    # The run name leaves out --epochs, so a 3-epoch run shares its directory with a longer run
+    # of the same command. It must not load that run's later checkpoints and report them as its own.
+    parser = _parser()  # --epochs defaults to 3
+    model = torch.nn.Linear(2, 2)
+    optimizer = torch.optim.Adam(model.parameters())
+    for epoch in (2, 6):
+        checkpoint.save(str(tmp_path), epoch, model, optimizer, parser.parse_args([]))
+    assert checkpoint.resume(str(tmp_path), model, optimizer, parser.parse_args([])) == 2
+    assert checkpoint.resume(str(tmp_path), model, optimizer, parser.parse_args(["--epochs", "6"])) == 6
+    assert checkpoint.resume(str(tmp_path), model, optimizer, parser.parse_args(["--epochs", "1"])) == 0
+
+
 def _train(script, data_dir, checkpoint_dir, epochs, eval_every, monkeypatch, extra=()):
     argv = [script, "--dataset", "ml-1m", "--data-dir", str(data_dir), "--device", "cpu"]
     argv += ["--dim", "16", "--blocks", "1", "--heads", "2", "--max-len", "8", "--batch-size", "4"]
@@ -101,6 +128,17 @@ def test_resumed_run_matches_uninterrupted_run(script, tiny_data_dir, tmp_path, 
     for param_id, state in straight["optimizer"]["state"].items():
         for key, value in state.items():
             assert torch.equal(value, resumed["optimizer"]["state"][param_id][key]), (param_id, key)
+
+
+@pytest.mark.parametrize("script", ["train_v4.py", "train_v9.py"])
+def test_a_shorter_rerun_reports_its_own_epoch(script, tiny_data_dir, tmp_path, monkeypatch, capsys):
+    # v5 extends its 50-epoch runs to 100 in the same run directory. Asking for 50 epochs again
+    # must load the 50-epoch checkpoint, not the 100-epoch one under a "[Epochs 50]" label.
+    _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
+    capsys.readouterr()
+    _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
+    out = capsys.readouterr().out
+    assert "epoch_0001.pt (1 epochs completed)" in out and "[Epochs 1] Test metrics" in out
 
 
 def test_deterministic_flag_resumes_the_same_run(tiny_data_dir, tmp_path, monkeypatch, capsys):

@@ -9,8 +9,8 @@ pre-LayerNorm Transformer blocks:
     x = x + Dropout(FFN(LayerNorm(x)))               a two-layer network applied per position
 
 On top of v1-v3's model (Kang & McAuley 2018):
-    - Weight init: truncated normal with std 1/sqrt(d), so early attention scores stay small (v4)
-    - Reversed position embeddings: position 0 is the most recent item (Huang 2025, v4)
+    - Weight init: normal with std 1/sqrt(d), so the first item scores start near unit scale (v4)
+    - Reversed position embeddings: position 0 is the most recent item (v4, after Huang 2025)
     - Dropout on the attention weights, as most Transformer implementations do (v4)
     - A configurable feed-forward size and activation (v4)
     - ReZero residual gates for stable depth (Bachlechner et al. 2020, v6)
@@ -18,7 +18,7 @@ On top of v1-v3's model (Kang & McAuley 2018):
 
 References:
     - Kang & McAuley, ICDM 2018 (arxiv: 1808.09781) - SASRec
-    - Huang, 2025 (arxiv: 2504.09596) - reversed position embeddings
+    - Huang, 2025 (arxiv: 2504.09596) - positions counted back from the predicted item
     - Bachlechner et al., 2020 (arxiv: 2003.04887) - ReZero
 """
 
@@ -32,13 +32,17 @@ from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, ti
 
 
 def init_weights(module: nn.Module, embedding_dim: int):
-    """Truncated normal init with std 1/sqrt(d), for embeddings and linear layers.
+    """Normal init with std 1/sqrt(d), for embeddings and linear layers.
 
     PyTorch draws embeddings from N(0, 1). The model scores an item by a dot product of the final
     output (LayerNorm-ed, so about unit scale per feature) with the item's embedding, so with
     N(0, 1) embeddings the scores start with a std of about sqrt(d). The softmax over the target
     and its negatives then starts far from chance (CURRICULUM v4). std 1/sqrt(d) starts the scores
     near unit scale. LayerNorm weights start at 1 and biases at 0; the padding row stays zero.
+
+    The call is trunc_normal_, but nothing is cut: its default cutoffs, a=-2 and b=2, are absolute
+    values, not multiples of std. At std 1/sqrt(50) = 0.14 they sit 14 std out, so this is a plain
+    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std, as hstu.py does.)
     """
     std = 1.0 / (embedding_dim**0.5)
     if isinstance(module, nn.Embedding):
@@ -60,6 +64,9 @@ class SelfAttention(nn.Module):
     Every position asks a question (query), advertises what it holds (key) and carries content
     (value). softmax(Q Kᵀ / sqrt(head_dim) + bias) decides how much of each earlier position's
     value each position takes in. Each head does this in its own head_dim-sized slice.
+
+    Only later positions are masked. Padding slots before a short history stay visible as keys:
+    they hold a position embedding and no item, as in v1-v4. HSTU masks them (hstu.py).
     """
 
     def __init__(self, embedding_dim: int, dropout_rate: float, num_heads: int = 1):
@@ -173,7 +180,7 @@ class AttentionBlock(nn.Module):
         num_heads: int = 1,
         ffn_dim: Optional[int] = None,
         ffn_activation: Literal["relu", "gelu"] = "relu",
-        residual_gate: Literal["none", "rezero", "ligr"] = "none",
+        residual_gate: Literal["none", "rezero"] = "none",
     ):
 
         super().__init__()
@@ -183,10 +190,8 @@ class AttentionBlock(nn.Module):
         #   "none":   x + F(LayerNorm(x)), the plain pre-LN block of v4 and v5.
         #   "rezero": x + alpha * F(LayerNorm(x)), one learned scalar per sublayer that starts at 0
         #             (ReZero, Bachlechner et al. 2020), so every block starts as a pass-through.
-        #   "ligr":   x + sigmoid(W x) * F(LayerNorm(x)), a gate per feature and position computed
-        #             from x (LiGR, arXiv 2502.03417, used by eSASRec). Not implemented yet, see issue #42.
-        if residual_gate == "ligr":
-            raise NotImplementedError("The LiGR residual gate is not implemented yet, see issue #42")
+        # eSASRec's layer uses a third kind, a gate computed from the input, sigmoid(W x), which
+        # this repo doesn't implement (CURRICULUM v6).
         self.residual_gate = residual_gate
 
         # determine feed-forward network arguments
@@ -263,7 +268,7 @@ class SASRec(nn.Module):
         num_heads: int = 1,
         ffn_dim: Optional[int] = None,
         ffn_activation: Literal["relu", "gelu"] = "relu",
-        residual_gate: Literal["none", "rezero", "ligr"] = "none",
+        residual_gate: Literal["none", "rezero"] = "none",
         abs_pos_emb: bool = True,
         rel_pos_bias: PositionBias = "none",
         rel_time_bias: TimeBias = "none",
@@ -335,16 +340,23 @@ class SASRec(nn.Module):
             item's embedding
         """
         batch_size, seq_len = x.size()
+        if self.rel_time_bias != "none" and timestamps is None:
+            # without this, the time bias would be left out silently and the scores would differ
+            raise ValueError(
+                "this model has a time bias, so it needs timestamps (or build it with rel_time_bias='none')"
+            )
         # convert item IDs to dense vectors
         x = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
 
         if self.abs_pos_emb:
             # convert item positions to dense vectors
-            # NOTE: Reversed positional indexing (Huang 2025, arxiv: 2504.09596): index 0 is the
-            # most recent position, the one that predicts. Here every sequence is left-padded to the
-            # same length, so forward indexing already gives the prediction a fixed slot (the last),
-            # and the two schemes are the same table with its rows relabeled. Reversal matters when
-            # sequence lengths vary, e.g. with right padding or unpadded batches.
+            # NOTE: Reversed positional indexing: index 0 is the most recent position, the one
+            # that predicts. Huang (2025, arxiv: 2504.09596) argues positions should count back
+            # from the item being predicted; reversing the window does that for the last position.
+            # Here every sequence is left-padded to the same length, so forward indexing already
+            # gives the prediction a fixed slot (the last), and the two schemes are the same table
+            # with its rows relabeled. Reversal matters when sequence lengths vary, e.g. with right
+            # padding or unpadded batches.
             positions = torch.arange(seq_len - 1, -1, -1, device=x.device)
             position_embeddings = self.position_embedding_table(positions)  # (seq_len, embedding_dim)
             # add them together
@@ -356,7 +368,7 @@ class SASRec(nn.Module):
         bias = None
         if self.relative_bias is not None:
             time_buckets = None
-            if self.rel_time_bias != "none" and timestamps is not None:
+            if self.rel_time_bias != "none":
                 assert timestamps.size(1) == seq_len + 1, "timestamps needs each item's time, then now_ts"
                 time_buckets = bucket_time(time_gaps(timestamps), self.rel_time_bias)  # (batch_size, seq_len, seq_len)
             bias = self.relative_bias(seq_len, time_buckets)

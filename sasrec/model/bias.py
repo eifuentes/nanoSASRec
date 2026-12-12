@@ -12,8 +12,8 @@ turned off with "none" (a dataset without timestamps has no time bias):
         log128        129 log-spaced buckets, each about 1.35x wider than the one before, with
                       no practical cap
 
-T5 (Raffel et al. 2020) buckets distances instead: 16 exact, then 16 log-spaced. nanoSASRec
-tried that layout for both biases and it tied with these (CURRICULUM v7).
+T5 (Raffel et al. 2020) buckets distances instead: in its causal form, 16 exact buckets, then
+16 log-spaced. nanoSASRec tried that layout for both biases and it tied with these (CURRICULUM v7).
 
 Time gaps are measured from "now", the moment a prediction is made, not from the query's own
 item. Position i predicts item i + 1, so its gap to item j is ts[i + 1] - ts[j], as in HSTU. In

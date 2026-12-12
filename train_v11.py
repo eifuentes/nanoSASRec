@@ -5,13 +5,14 @@ Changes the training signal: instead of each position predicting only the
 next item, every position predicts the next K items (--horizon, default 10).
 This gives denser supervision per sequence without changing the model.
 
-Inspired by PinnerFormer (Pancha et al., KDD 2022) and discussed
-in the HSTU paper (Zhai et al., ICML 2024).
+A simpler variant of PinnerFormer's dense all action loss (Pancha et al., KDD 2022), which
+predicts one randomly chosen action from the user's next 28 days.
 
 Built on v8: same model and loss settings (256 negatives per user, temperature 1, no L2), so
 the target is the only change. Evaluation is unchanged too: the last position predicts the
 next item. Only 1 of the K targets is the next item, which is what HR@10 measures; CURRICULUM's
-appendix finds Dense All Action 8.3 points behind v8 on it.
+appendix finds Dense All Action 8.3 points behind v8 on it (measured at v0.4.0, before time gaps
+were measured from now_ts, and not rerun).
 
 Run: `uv run python train_v11.py --device cuda`
 
@@ -73,7 +74,7 @@ def main():
     parser.add_argument(
         "--deterministic",
         action="store_true",
-        help="Exact run-to-run results on the same GPU model, about 20%% slower (see README)",
+        help="Exact run-to-run results on the same GPU model, about 20%% slower (see DETAILS.md)",
     )
     parser.add_argument(
         "--checkpoint-dir", type=str, default="checkpoints", help="Root directory for resumable checkpoints"
@@ -165,7 +166,7 @@ def main():
             # Zero out last loops gradient accumulations
             optimizer.zero_grad()
 
-            # Sampled input user sequences, causal preserving target positives, and, with --negatives user, one set of negatives per user
+            # Sampled input user sequences, causal preserving target positives, and one set of negatives per user
             # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
             # each row in batch_size is a sampled user
             input_seq, pos_seq, neg_seq, timestamps = sample_batch(

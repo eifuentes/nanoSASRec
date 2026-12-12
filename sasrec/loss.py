@@ -56,12 +56,15 @@ def sampled_softmax_loss(
         output_embeddings = F.normalize(output_embeddings, p=2, dim=-1, eps=L2_NORM_EPS)
         item_embeddings = F.normalize(item_embeddings, p=2, dim=-1, eps=L2_NORM_EPS)
     padding_idx = item_embedding_table.padding_idx  # padding never gets a gradient, as in the table itself
-    if neg_seq.dim() == 3:
-        # per position: keep only the positions with a real target before looking anything up.
+    per_position = neg_seq.dim() == 3  # each position has its own negatives (v9), not one set per user
+    if per_position:
+        # keep only the positions with a real target before looking anything up.
         # Each position's negatives cost num_negs x embedding_dim floats, and on ML-20M only about
         # half the positions are real, so this roughly halves the loss's memory. The math is the
-        # same, since padded positions are left out of the average anyway. HSTU gets the same
-        # saving from jagged tensors.
+        # same, since padded positions are left out of the average anyway. HSTU gets a similar
+        # saving from jagged tensors, which store only the real positions.
+        # A short history keeps one position whose input is padding and whose target is its first
+        # item (under 1% of the terms on ML-20M): the target is real, so it counts.
         real = pos_seq != 0  # (batch_size, seq_len)
         output_embeddings = output_embeddings[real]  # (num_real, embedding_dim)
         pos_seq, neg_seq = pos_seq[real], neg_seq[real]  # (num_real,), (num_real, num_negs)
@@ -70,7 +73,7 @@ def sampled_softmax_loss(
 
     # score of the true next item at each position
     pos_logits = (output_embeddings * pos_embeddings).sum(dim=-1)  # (batch_size, seq_len) or (num_real,)
-    if pos_seq.dim() == 2:
+    if not per_position:
         # per user: score every position against the user's shared negatives with one matmul
         neg_logits = torch.matmul(output_embeddings, neg_embeddings.transpose(1, 2))  # (batch_size, seq_len, num_negs)
         collision = pos_seq.unsqueeze(-1) == neg_seq.unsqueeze(1)  # (batch_size, seq_len, num_negs)

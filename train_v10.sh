@@ -9,7 +9,6 @@
 # (sweep.sh runs those).
 #
 # 16 blocks peak at about 18 GiB of GPU memory, so the sweep fits on a 24 GB A10 (CURRICULUM v10).
-# The README's 16-block numbers ran on an A100, before the loss skipped padded positions.
 #
 # Usage: bash train_v10.sh [device]
 # Example: bash train_v10.sh cuda

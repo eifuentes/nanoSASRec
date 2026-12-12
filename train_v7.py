@@ -74,9 +74,9 @@ def main():
         "--residual-gate",
         type=str,
         default="rezero",
-        choices=["none", "rezero", "ligr"],
+        choices=["none", "rezero"],
         help="What scales each sublayer's output before the residual add (CURRICULUM v6). none: plain pre-LN as "
-        "in v5. rezero: one learned scalar per sublayer, starting at 0. ligr: not implemented yet (issue #42)",
+        "in v5. rezero: one learned scalar per sublayer, starting at 0",
     )
     parser.add_argument(
         "--rel-pos-bias",
@@ -132,7 +132,7 @@ def main():
     parser.add_argument(
         "--deterministic",
         action="store_true",
-        help="Exact run-to-run results on the same GPU model, about 20%% slower (see README)",
+        help="Exact run-to-run results on the same GPU model, about 20%% slower (see DETAILS.md)",
     )
     parser.add_argument(
         "--checkpoint-dir", type=str, default="checkpoints", help="Root directory for resumable checkpoints"
@@ -244,7 +244,7 @@ def main():
                 # position, the next column is "now": the time of the item it predicts (bias.py)
                 timestamps = torch.as_tensor(timestamps).to(device)
 
-            # Determine embeddings for input, positive and negative sequences
+            # Run the model: one output embedding per position, its guess at the next item
             output_embedding_seq = model.forward(
                 input_seq, timestamps=timestamps
             )  # (batch_size, seq_len, embedding_dim)

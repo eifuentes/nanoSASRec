@@ -12,7 +12,7 @@ Most recommender systems (collaborative filtering, two-tower models, deep learni
 
 This matters because real user behavior is *streaky*. People shop in projects, watch in moods, and listen in phases. Sequential models pick up on these short-term patterns while still remembering long-term preferences, which is why they have become the standard in production recommendation at companies like Meta, YouTube and Kuaishou.
 
-Sequential recommendation models the *order* of a user's actions. GRU4Rec (2016) brought RNNs to it, and Transformers turned out to be better at it. **SASRec** (Kang & McAuley, 2018) was the first to apply a causal Transformer decoder to item sequences.
+Sequential recommendation models the *order* of a user's actions. GRU4Rec (2016) brought RNNs to it, and Transformers turned out to be better at it. **SASRec** (Kang & McAuley, 2018) applied a causal Transformer decoder to item sequences and became the standard baseline.
 
 This project builds up SASRec from its original framing all the way to its HSTU variant, one component at a time. Each step makes a change, measures what it does, and cites the paper behind it. To use LLMs as an analogy: if SASRec is the original Transformer, HSTU is a later, production-scale descendant. This repo tests which of HSTU's changes actually move the numbers on a public benchmark. By v10 you'll understand causal self-attention, loss design for large catalogs, how depth scales, and which production techniques do and don't transfer to a public benchmark.
 
@@ -49,13 +49,13 @@ A hand-picked test user, scored by v4 on ML-1M. The model never trains on the gr
 | `train_v1.py` | Vanilla SASRec + BCE loss | ML-1M | BCE overconfidence problem |
 | `train_v2.py` | Sampled softmax loss | ML-1M | Competition between candidates fixes ranking |
 | `train_v3.py` | gBCE loss + calibration | ML-1M | Calibration needs 2x the epochs; sampled softmax still ranks better |
-| `train_v4.py` | Init, reversed positions, dropout, full-catalog eval, block-wiring flags | ML-1M | Implementation details add +13% NDCG on sampled validation |
+| `train_v4.py` | Init, reversed positions, dropout, full-catalog eval, block-wiring flags | ML-1M | Implementation details add 7 to 8 points of HR@10 over v2 (0.24 to 0.32 on validation) |
 | `train_v5.sh` | Depth and block-wiring ablation (2/4/8/16 blocks) | ML-20M | Depth helps with pre-LN blocks; the original code's wiring fails to train from 8 blocks |
 | `train_v6.py` | Gated residuals (ReZero) | ML-20M | 8 blocks with ReZero match 16 blocks without it |
-| `train_v7.py` | Relative position + time bias, from HSTU | ML-20M | Adds 1.3 points of HR@10 to SASRec |
+| `train_v7.py` | Relative position + time bias, from HSTU | ML-20M | Adds 4.1 points of HR@10 to SASRec, nearly all from time (with MovieLens caveats, see Benchmarks) |
 | `train_v8.py` | HSTU's layer | ML-20M | Behind SASRec's layer with the same loss |
-| `train_v9.py` | HSTU's training recipe: L2 norm, temperature, negatives per position | ML-20M | Adds 1.0 point to HSTU and 0.7 to SASRec |
-| `train_v10.sh` | HSTU depth sweep (4/8/16 blocks) | ML-20M | Depth helps; SASRec with HSTU's bias and recipe keeps up |
+| `train_v9.py` | HSTU's training recipe: L2 norm, temperature, negatives per position | ML-20M | Adds 0.9 points to HSTU and 0.6 to SASRec |
+| `train_v10.sh` | HSTU depth sweep (4/8/16 blocks) | ML-20M | Depth helps; SASRec with HSTU's bias and recipe stays slightly ahead |
 
 Each version is runnable independently. Read v1-v10 in order for the full progression, or jump to any version. The terms in the table are defined in [CURRICULUM.md](CURRICULUM.md#terms).
 
@@ -75,7 +75,7 @@ In both, each user's history is sorted by time, and interactions with tied times
 
 `data.py --dataset <name>` writes the split to `data/<name>/split.json`: for each user, the training sequence, the validation item and the test item, with timestamps, plus a map from item index back to the MovieLens movie ID. Every training script reads it, so all versions train and evaluate on the same split. A `metadata.json` next to it records the source file, its MD5 and the protocol. `data.py` checks each download against the MD5 GroupLens publishes, and the ML-20M counts against the published numbers.
 
-Each history is split leave-one-out: the last item is the test target, the one before it the validation target, and the rest is training data ([diagram](CURRICULUM.md#reading-the-metrics)). On your own data, `data.py --split` can hold out less: `train-test` (no validation) or `train` (everything trains, for a final fit before deploying). v6+ skip whatever evaluation the split leaves out, and v1-v4 need the default, `train-valid-test`, which every result here uses. From v4 onward, validation and test rank the ground truth against the full item catalog, leaving out items already in the user's history. From v7 onward, the model also reads the time it predicts at (`now_ts`). A live system would pass the time of the request; MovieLens has none, so evaluation passes the held-out item's own timestamp ([what that is worth](CURRICULUM.md#v7-relative-position--time-bias)). v1-v3 keep sampled evaluation (the ground truth against 100 random items), because they teach loss functions.
+Each history is split leave-one-out: the last item is the test target, the one before it the validation target, and the rest is training data ([diagram](CURRICULUM.md#reading-the-metrics)). On your own data (add a loader to `data.py`'s `DATASETS` first), `data.py --split` can hold out less: `train-test` (no validation) or `train` (everything trains, for a final fit before deploying). v6+ skip whatever evaluation the split leaves out, and v1-v4 need the default, `train-valid-test`, which every result here uses. From v4 onward, validation and test rank the ground truth against the full item catalog, leaving out items already in the user's history. From v7 onward, the model also reads the time it predicts at (`now_ts`). A live system would pass the time of the request; MovieLens has none, so evaluation passes the held-out item's own timestamp ([what that is worth](CURRICULUM.md#v7-relative-position--time-bias)). v1-v3 keep sampled evaluation (the ground truth against 100 random items), because they teach loss functions.
 
 ## Benchmarks
 
@@ -86,56 +86,57 @@ Full-catalog test metrics on ML-20M (dim 256, 8 heads, 100 epochs, seed 42): eve
 | v5 | SASRec baseline | 8 | 0.3164 | 0.1847 |
 | v5 | SASRec baseline | 16 | 0.3251 | 0.1928 |
 | v6 | + ReZero | 8 | 0.3247 | 0.1922 |
-| v7 | + relative position and time bias | 8 | 0.3379 | 0.1997 |
-| v8 | HSTU's layer instead of SASRec's | 8 | 0.3308 | 0.1959 |
-| v9 | + HSTU's training recipe | 8 | 0.3411 | 0.2050 |
-| v7 + v9's recipe | SASRec's layer, HSTU's bias and recipe | 8 | 0.3452 | 0.2073 |
-| v10 | v9 at 4 blocks | 4 | 0.3266 | 0.1941 |
-| v10 | v9 at 16 blocks | 16 | 0.3472 | 0.2095 |
-| **v7 + v9's recipe** | **SASRec's layer, HSTU's bias and recipe** | **16** | **0.3528** | **0.2128** |
+| v7 | + relative position and time bias | 8 | 0.3656 | 0.2202 |
+| v8 | HSTU's layer instead of SASRec's | 8 | 0.3582 | 0.2154 |
+| v9 | + HSTU's training recipe | 8 | 0.3671 | 0.2243 |
+| v7 + v9's recipe | SASRec's layer, HSTU's bias and recipe | 8 | 0.3713 | 0.2259 |
+| v10 | v9 at 4 blocks | 4 | 0.3483 | 0.2100 |
+| v10 | v9 at 16 blocks | 16 | 0.3777 | 0.2324 |
+| **v7 + v9's recipe** | **SASRec's layer, HSTU's bias and recipe** | **16** | **0.3833** | **0.2353** |
 
-From v7 on, these rows predate `now_ts`: their time gaps run back from each position's own item, not from the moment it predicts ([CURRICULUM v7](CURRICULUM.md#v7-relative-position--time-bias)). The v1.0 benchmark reruns them and reports every row from 8 blocks up over seeds 42-44.
+From v7 on, the model reads the time each prediction is made (`now_ts`). MovieLens has no request times, so evaluation passes the held-out item's own timestamp, and part of what these rows score comes from two quirks of the dataset: ratings saved in the same second, and the movie-ID order the file stores them in ([below](#how-these-compare-with-published-results)). v5 and v6 don't use time; their rows were run before v0.4.0 (commit `9bb88c6`) and not rerun, because their code still gives the same results. The rows from v7 on ran at `b910df8`, tagged `v1.0.0-rc.1`. Commits cited from before v0.4.0 belong to the pull request that became it; `git fetch origin pull/44/head` makes them available.
 
-Every row is one seed (42). Measured earlier on v7 and v9 over seeds 42-44, the seed-to-seed spread is about 0.1 points of HR@10, so we treat gaps under about 0.3 points as ties, judged on validation, where models are picked. Models are never picked on test. [CURRICULUM.md](CURRICULUM.md) has the validation numbers and the ablations behind each step.
+**When a gap counts.** Every row is one run. `compare.py` puts two kinds of noise on the gap between two runs: which users happen to be in the test set (about 0.09 points of HR@10 here), and which seed trained each model (a std of 0.08 points, measured over seeds 42-44 of v9 and of v7 + v9's recipe at 8 blocks). A gap counts when it is more than twice their combined std, about 0.3 points of HR@10 between two single runs; smaller gaps are ties. Design decisions are judged on validation, and nothing is picked on test ([how it works](CURRICULUM.md#reading-the-metrics)). [CURRICULUM.md](CURRICULUM.md) has the validation numbers and the ablations behind each step.
 
-The main finding: SASRec with HSTU's relative bias and training recipe matches HSTU at 8 blocks and is slightly ahead at 16. HSTU's layer on its own is behind SASRec's (v8 against v7). On ML-20M, HSTU's gains come from its bias, its recipe and depth.
+The main finding: SASRec with HSTU's relative bias and training recipe is slightly ahead of HSTU, at 8 blocks (by 0.45 points of test HR@10, averaged over three seeds each) and at 16 (by 0.6, one seed). HSTU's layer on its own is behind SASRec's (v8 against v7). On ML-20M, HSTU's gains come from its bias, its recipe and depth.
 
-Published results on the full 26,744-item ML-20M catalog:
+### How these compare with published results
 
-| Method | Tied timestamps | Source | HR@10 | NDCG@10 |
-|--------|-----------------|--------|-------|---------|
-| v7 + v9's recipe (16 blocks) | file order | this repo | 0.3528 | 0.2128 |
-| v10 (HSTU, 16 blocks) | file order | this repo | 0.3472 | 0.2095 |
-| v7 + v9's recipe (8 blocks) | file order | this repo | 0.3452 | 0.2073 |
-| v9 (HSTU, 8 blocks) | file order | this repo | 0.3411 | 0.2050 |
-| eSASRec (4 blocks) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3289 | 0.1966 |
-| eSASRec (8 blocks) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3457 | 0.2107 |
-| HSTU (8 blocks, re-run) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3464 | 0.2040 |
-| FuXi-α (8 blocks, re-run) | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3468 | 0.2043 |
-| SASRec | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.2889 | 0.1621 |
-| HSTU (4 blocks) | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.3273 | 0.1895 |
-| HSTU-large (16 blocks) | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.3556 | 0.2098 |
+Published results on the full ML-20M catalog, with ours:
 
-All rows use the same leave-one-out split, except for how they order interactions that share a timestamp. Ours and eSASRec's keep the order of the source file. HSTU's preprocessing reorders them, which changes about 25% of the test targets, so the reordered rows aren't directly comparable.
+| Method | Reads the predicted item's time | Tied timestamps | Source | HR@10 | NDCG@10 |
+|--------|---------------------------------|-----------------|--------|-------|---------|
+| v7 + v9's recipe (16 blocks) | yes | file order | this repo | 0.3833 | 0.2353 |
+| v10 (HSTU, 16 blocks) | yes | file order | this repo | 0.3777 | 0.2324 |
+| v7 + v9's recipe (8 blocks) | yes | file order | this repo | 0.3713 | 0.2259 |
+| v9 (HSTU, 8 blocks) | yes | file order | this repo | 0.3671 | 0.2243 |
+| v9 (HSTU, 8 blocks), tied ratings shuffled | yes | random | this repo | 0.3516 | 0.2072 |
+| v10 (HSTU, 4 blocks) | yes | file order | this repo | 0.3483 | 0.2100 |
+| v7 + v9's recipe (8 blocks), v0.4.0 | no | file order | this repo | 0.3452 | 0.2073 |
+| v9 (HSTU, 8 blocks), v0.4.0 | no | file order | this repo | 0.3411 | 0.2050 |
+| eSASRec (4 blocks) | no | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3289 | 0.1966 |
+| eSASRec (8 blocks) | no | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3457 | 0.2107 |
+| HSTU (4 blocks, re-run) | yes, if run as released | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3431 | 0.2029 |
+| HSTU (8 blocks, re-run) | yes, if run as released | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3464 | 0.2040 |
+| FuXi-α (4 blocks, re-run) | yes, if run as released | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3553 | 0.2118 |
+| FuXi-α (8 blocks, re-run) | yes, if run as released | file order | [Tikhonovich et al. (2025)](PAPERS.md#esasrec-2025) | 0.3468 | 0.2043 |
+| SASRec | no | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.2906 | 0.1621 |
+| HSTU (4 blocks) | yes | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.3252 | 0.1878 |
+| HSTU-large (16 blocks) | yes | reordered | [Zhai et al. (2024)](PAPERS.md#the-bridge-to-hstu) | 0.3567 | 0.2106 |
 
-The published models differ from the rows above in two more ways. Their final models train on the validation item, which our models never see in training. And Zhai et al.'s time bias reads the timestamp of the item being predicted ([PAPERS](PAPERS.md)), which the rows above don't; since v1.0.0rc1 ours do too, as `now_ts`. We measured each once (8 blocks, 100 epochs, seed 42; the "none" row is the `9bb88c6` run above, the others ran at `eae5178`, except v7 + recipe with `now_ts` at `88cc443`):
+None of the published rows is directly comparable with ours, for five reasons:
 
-| Change | v9 HR@10 | v7 + recipe HR@10 |
-|--------|----------|-------------------|
-| none (the rows above) | 0.3411 | 0.3452 |
-| train on the validation item too | 0.3430 | 0.3491 |
-| time gaps from `now_ts`, the predicted item's time (now the default) | 0.3685 | 0.3733 |
+- **The predicted item's time.** Ours measure time gaps back from it (`now_ts`), as HSTU's released code does. On MovieLens that adds about 2.7 points of HR@10 (the paired study in [CURRICULUM v7](CURRICULUM.md#v7-relative-position--time-bias); the rows above are separate runs and sit 2.6 above the v0.4.0 rows, which measure gaps from each position's own item). About 1.2 of those points come from ratings saved in the same second as the one before, which a live system never sees. eSASRec reads no time. The re-runs of HSTU and FuXi-α used the authors' code, which passes the held-out item's timestamp at evaluation as ours does; the re-run code is no longer public, so we couldn't check. The closest comparison with eSASRec is therefore the v0.4.0 rows: at 8 blocks, v7 + recipe ties it on HR@10 (0.3452 against 0.3457) and is behind on NDCG@10 (0.2073 against 0.2107), and v9 is behind on both.
+- **Tied timestamps.** All rows use the same leave-one-out split, except for how they order ratings that share a timestamp. Ours and eSASRec's keep the order of the source file, which lists each user's ratings by movie ID. Models learn that order: for the 20.6% of users whose last two ratings share a second, HR@10 halves when those two movies are swapped ([CURRICULUM v7](CURRICULUM.md#v7-relative-position--time-bias)). HSTU's preprocessing doesn't keep the order of ties, so its split has no such pattern to learn. Retrained on a copy of our split with tied ratings in random order, v9 at 8 blocks scores 0.3516, about 1.5 points lower (the "tied ratings shuffled" row).
+- **The validation item.** Zhai et al.'s released code has no validation split and trains on everything but the test item. eSASRec holds the validation item out of training, as we do, and keeps the checkpoint with the best validation score (we keep the last epoch). Before v0.4.0 (8 blocks, seed 42, commit `eae5178`), training on it added 0.2 points to v9 (0.3430) and 0.4 to v7 + recipe (0.3491).
+- **Which seen items are left out of the ranking.** Ours and eSASRec's leave out every item in the user's history; HSTU's only those in the model's 200-item input window. With HSTU's filter, our 8-block v9 and v7 + recipe from v0.4.0 scored 0.3 points of HR@10 lower (0.3381 and 0.3423).
+- **Negatives.** v9 and eSASRec train with 256 negatives per position, HSTU with 128. Here 256 was worth about 1 point of validation HR@10 ([CURRICULUM v9](CURRICULUM.md#v9-hstus-training-recipe), measured without a "now").
 
-- **Training on the validation item is worth little:** 0.2 points for v9 and 0.4 for v7 + recipe. With it, v7 + recipe at 8 blocks scores 0.3491, against 0.3457 to 0.3468 for eSASRec and the re-run HSTU and FuXi-α.
-- **Measuring time gaps from `now_ts` is worth a lot on MovieLens:** 2.7 points on test for v9 and 2.8 for v7 + recipe, and 2.6 and 2.8 on validation. A live system passes the time of the request; MovieLens has none, so evaluation passes the held-out item's own timestamp, which is more exact than a live system gets. Of v9's 2.7 points, 1.2 come from ratings saved in the same second as the one before, a MovieLens quirk ([CURRICULUM v7](CURRICULUM.md#v7-relative-position--time-bias) breaks it down). Zhai et al.'s rows get this help too.
-
-One difference runs the other way. When ranking, ours and eSASRec's leave out every item in the user's history; HSTU's leaves out only the items in the model's 200-item input window. With HSTU's filter, our 8-block v9 and v7 + recipe score 0.3 points of HR@10 lower (0.3381 and 0.3423), so against Zhai et al.'s rows our filter is worth about that much.
-
-At 8 blocks, SASRec with HSTU's bias and recipe ties eSASRec and the re-run HSTU and FuXi-α on HR@10 (0.3452 against 0.3457 to 0.3468). On NDCG@10, eSASRec is ahead (0.2107 against 0.2073) and the re-run HSTU and FuXi-α are behind (0.2040, 0.2043). At 16 blocks it reaches 0.3528, below HSTU-large's 0.3556 on a differently ordered split.
+Against Zhai et al.'s HSTU, which reads the predicted item's time as ours does, our v9 is about 2 points higher at both depths they report (4 blocks: 0.3483 against 0.3252; 16 blocks: 0.3777 against 0.3567). The measured differences above add up to about 2.6 points: the order of tied ratings (+1.5), 256 negatives (+1), the ranking filter (+0.3) and their training on the validation item (-0.2). Each was measured once, at 8 blocks, so the sum is rough, but it covers the gap. The difference is protocol, and we don't claim to beat HSTU-large.
 
 ### Reproducibility
 
-Every ML-20M version from v6 on trains with these settings, the defaults in `train_v6.py` to `train_v9.py`; v5 passes the same flags to `train_v4.py`:
+Every ML-20M version from v6 on trains with these settings, the defaults in `train_v6.py` to `train_v9.py`; v5 passes the same flags to `train_v4.py`, at 50 epochs first (CURRICULUM v5):
 
 ```
 --dim 256 --blocks 8 --heads 8      # embedding size, attention blocks, heads
@@ -161,7 +162,7 @@ uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20
 REMOTE_GPU_TYPE=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16 --num-negatives 512"
 ```
 
-Jobs run on an A10 (24 GB) unless `REMOTE_GPU_TYPE` names another [Modal GPU](https://modal.com/docs/guide/gpu). An A10 fits every version up to 16 blocks with 256 negatives. `--cmd` must pass `--dataset`. The data is prepared with `data.py`'s default split; `--split train-test` or `--split train` before `--cmd` picks another. `bash sweep.sh` launches every run behind the README and CURRICULUM numbers this way (`--dry-run` lists them). Each log starts with the commit it ran (`git: <sha>`, ending in `-dirty` if the code had uncommitted changes).
+Jobs run on an A10 (24 GB) unless `REMOTE_GPU_TYPE` names another [Modal GPU](https://modal.com/docs/guide/gpu). An A10 fits every version up to 16 blocks with 256 negatives. `--cmd` must pass `--dataset`. The data is prepared with `data.py`'s default split; `--split train-test` or `--split train` before `--cmd` picks another. `bash sweep.sh` launches the runs behind the benchmark table and CURRICULUM's results tables this way (`--dry-run` lists them); the older ablations, v1-v3 and the appendix aren't in it. Each log starts with the commit it ran (`git: <sha>`, ending in `-dirty` if the code had uncommitted changes).
 
 You can also use a regular GPU VM from providers like [Lambda](https://lambda.ai/instances), [Lightning AI](https://lightning.ai/), or any cloud where `uv sync` can run. This project is not sponsored. [DETAILS.md](DETAILS.md#remote-training-on-modal) has tips for running several Modal jobs at once.
 
@@ -180,6 +181,6 @@ uv run ruff check .
 uv run pytest
 ```
 
-The tests run on CPU in a few seconds on tiny synthetic data, and GitHub Actions runs the same commands on every pull request. They cover the evaluation protocol, causal masking in every model, how training batches are built, and exact resume from checkpoints.
+The tests run on CPU in a few seconds on tiny synthetic data, and GitHub Actions runs the same checks on every pull request that isn't a draft. They cover the evaluation protocol, causal masking in every model, how training batches are built, and exact resume from checkpoints.
 
 What's next is tracked in [GitHub issues](https://github.com/eifuentes/nanoSASRec/issues): pick one up, or open a new one.

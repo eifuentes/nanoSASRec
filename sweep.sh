@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# sweep.sh - Launch the runs behind the README and CURRICULUM numbers on Modal (ML-20M, and v4 on ML-1M)
+# sweep.sh - Launch the runs behind the README benchmark table and CURRICULUM's results tables on Modal
+# (ML-20M, and v4 on ML-1M). Older ablations that cite their own commit, v1-v3 and the v11 appendix aren't here.
 #
 # Usage: bash sweep.sh                # launch every run
 #        bash sweep.sh --new          # only the runs added in v1.0; the rest carry over from v0.4.0
@@ -32,50 +33,43 @@ V5_SHORT="$V5_BASE --blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpo
 V5_AUTHORS="--attention-block-residual-from normed --attention-block-kv-from input"
 V9_LOSS="--negatives position --temperature 0.05 --l2-norm"
 
-# Added in v1.0. Every row from 8 blocks up gets seeds 42-44 to show the spread. v7+ read now_ts
-# (CURRICULUM v7), so all their runs are new; v5 and v6 add seeds 43 and 44.
+# Added in v1.0, seed 42 unless noted. v7+ read now_ts (CURRICULUM v7), so all their runs are new.
 # The longest runs go first, so they start earliest. Launch run 1 alone first and let it finish
 # preprocessing (it fills the data volume), then run 'bash sweep.sh --new --from 2'.
-NEW=()
-for SEED in 42 43 44; do
-    NEW+=(
-        "python -u train_v9.py --dataset ml-20m --blocks 16 --seed $SEED $CKPT"
-        "python -u train_v7.py --dataset ml-20m --blocks 16 $V9_LOSS --seed $SEED $CKPT"
-    )
-done
-for SEED in 42 43 44; do
-    NEW+=(
-        "python -u train_v7.py --dataset ml-20m --seed $SEED $CKPT"
-        "python -u train_v8.py --dataset ml-20m --seed $SEED $CKPT"
-        "python -u train_v9.py --dataset ml-20m --seed $SEED $CKPT"
-        "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed $SEED $CKPT"
-    )
-done
-for SEED in 43 44; do
-    NEW+=(
-        "$V5 --blocks 16 --epochs 100 --seed $SEED"
-        "$V5 --blocks 8 --epochs 100 --seed $SEED"
-        "python -u train_v6.py --dataset ml-20m --seed $SEED $CKPT"
-    )
-done
-NEW+=(
-    # v10's 4 blocks, one seed
+NEW=(
+    # v10: 16 blocks
+    "python -u train_v9.py --dataset ml-20m --blocks 16 $CKPT"
+    "python -u train_v7.py --dataset ml-20m --blocks 16 $V9_LOSS $CKPT"
+    # v7-v9 at 8 blocks
+    "python -u train_v7.py --dataset ml-20m $CKPT"
+    "python -u train_v8.py --dataset ml-20m $CKPT"
+    "python -u train_v9.py --dataset ml-20m $CKPT"
+    "python -u train_v7.py --dataset ml-20m $V9_LOSS $CKPT"
+    # v10: 4 blocks
     "python -u train_v9.py --dataset ml-20m --blocks 4 $CKPT"
     # CURRICULUM v7: what each piece of the bias is worth
     "python -u train_v7.py --dataset ml-20m --rel-time-bias none $CKPT"
     "python -u train_v7.py --dataset ml-20m --rel-pos-bias none $CKPT"
     "python -u train_v7.py --dataset ml-20m --no-abs-pos-emb $CKPT"
+    # Seeds 43 and 44 of the closest 8-block pair measure the seed-to-seed noise that compare.py's
+    # --seed-std takes, and settle that pair on the mean of 3 seeds (CURRICULUM, Reading the Metrics)
+    "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed 43 $CKPT"
+    "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed 44 $CKPT"
+    "python -u train_v9.py --dataset ml-20m --seed 43 $CKPT"
+    "python -u train_v9.py --dataset ml-20m --seed 44 $CKPT"
 )
 
 # Carried over from v0.4.0, seed 42. v4-v6 don't use time, and their code gives the same results
 # as at the v0.4.0 runs' commit, so these weren't rerun for v1.0.
 CARRIED=(
     "python -u train_v6.py --dataset ml-20m $CKPT"
-    # v5 (train_v5.sh): depth for both wirings, then which wire collapses the authors' block
-    "$V5 --blocks 16 --epochs 100"
-    "$V5 --blocks 8 --epochs 100"
-    "$V5 --blocks 4 --epochs 100"
-    "$V5 --blocks 2 --epochs 100"
+    # v5 (train_v5.sh): depth for both wirings, then which wire collapses the authors' block.
+    # pre-LN goes straight to 100 epochs here; its 50-epoch test numbers in CURRICULUM v5 come
+    # from train_v5.sh
+    "$V5 --blocks 16 --epochs 100 --eval-every 10"
+    "$V5 --blocks 8 --epochs 100 --eval-every 10"
+    "$V5 --blocks 4 --epochs 100 --eval-every 10"
+    "$V5 --blocks 2 --epochs 100 --eval-every 10"
     "$V5 --blocks 16 --epochs 50 --eval-every 10 $V5_AUTHORS"
     "$V5 --blocks 8 --epochs 50 --eval-every 10 $V5_AUTHORS"
     "$V5 --blocks 4 --epochs 50 --eval-every 10 $V5_AUTHORS"
@@ -105,7 +99,7 @@ LOG_FILE="$LOG_DIR/sweep_$(date +%Y%m%d_%H%M%S).log"
 echo "Sweep launched at $(date)" | tee "$LOG_FILE"
 echo "" | tee -a "$LOG_FILE"
 
-# Each run goes to Modal's default GPU, an A10 (24 GB), which fits every run here
+# Each run goes to remote.py's default GPU, an A10 (24 GB), which fits every run here
 for cmd in "${COMMANDS[@]:START}"; do
     echo "Launching: $cmd" | tee -a "$LOG_FILE"
     uv run modal run --detach remote.py --cmd "$cmd" 2>&1 | tee -a "$LOG_FILE"

@@ -542,13 +542,15 @@ Two lessons for your own data. Train on the time you will have when serving: log
 | Everyone else (79.4%) | 0.2969 | 0.3030 | 0.2650 |
 | All users, each user's last same-second group in random order | 0.3224 | 0.3273 | 0.3074 |
 
-Swapping the two movies changes no timestamp and no time gap, yet for the time-aware models those users' hit rate halves, to about the level of everyone else. v6 leans on the order too, less: it can see that the IDs in a batch of ratings rise, but not that the next rating shares their second. These models were trained on the ordered data, so the swap also misleads them: the drop overstates what the order is worth to a model trained without it.
+Swapping the two movies changes no timestamp and no time gap, yet for the time-aware models those users' hit rate halves, to about the level of everyone else. v6 leans on the order too, less: it can see that the IDs in a batch of ratings rise, but not that the next rating shares their second. These models were trained on the ordered data, so the swap also misleads them, and the drop overstates what the order is worth.
+
+So we trained v9 again on a copy of the split with every same-second group in random order (8 blocks, 100 epochs, seed 42, commit `8a6ef6b`). It scores 0.3516 on test and 0.3814 on validation, against 0.3671 and 0.4047 on the file-order split: the order is worth about 1.5 points of test HR@10 to v9, and 2.3 on validation. For this model the swap changes nothing (0.5371 against 0.5368 for the same-second users), and those users still score far above everyone else (0.3035): that two ratings were saved together is real information, their order in the file was not.
 
 What follows from this:
 
 - **The same-second gain above is partly this order**, not only knowing that two ratings were saved together.
 - **Every ML-20M number on a split that keeps file order carries it**, ours and eSASRec's, from v5 on, and the time-aware ones most, because a gap of 0 is what tells the model it is inside such a group.
-- **HSTU's own preprocessing doesn't keep the order of ties**, which is likely one reason its published numbers sit below ours ([README](README.md#how-these-compare-with-published-results)).
+- **HSTU's own preprocessing doesn't keep the order of ties**, which is the largest of the reasons its published numbers sit below ours ([README](README.md#how-these-compare-with-published-results)).
 - **SASRec's lead over HSTU doesn't come from it.** v7 with the recipe is ahead of v9 among everyone else (0.6 points) and with the groups shuffled (0.5), and level with it among the same-second users.
 - **For your own data:** check what order events with the same timestamp arrive in. If the order carries something a live system wouldn't have, shuffle them before splitting.
 

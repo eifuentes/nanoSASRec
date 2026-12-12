@@ -37,7 +37,7 @@ These are intentional choices, not bugs. v1-v3 keep PyTorch's default initializa
 
 **Avg loss (Sampled Softmax, or SSM, v2/v4+):** Each training step, the model sees 1 correct item and N random wrong items (256 in every version) and has to pick the right one. The loss measures how badly it fails at this. If the model has no idea and guesses uniformly across 257 candidates, the probability of guessing right is 1/257 and the loss is -log(1/257) ≈ 5.55. As the model learns, it assigns higher probability to the correct item and the loss drops. The `~X% correct` in the training output is exp(-loss): roughly the probability the model gives the correct item among the 257 candidates.
 
-v2, v4 and v6 write sampled softmax as explicit `exp/sum/log`, which mirrors the equation but can overflow for very large logits. v7+ use the stable `logsumexp` form of the same loss (`sasrec/loss.py`).
+v2, v4 and v6 write sampled softmax as explicit `exp/sum/log`, which mirrors the equation but breaks for large scores: `exp` overflows, or the probability rounds to 0 and its log is -infinity. v7+ use the stable `logsumexp` form of the same loss (`sasrec/loss.py`).
 
 | Loss | ~P(correct) | What's happening |
 |------|-------------|------------------|
@@ -188,7 +188,7 @@ Estimate batches per epoch: 47
 
 ### Takeaway
 
-**What we changed.** Only the loss function. The model is identical to v1: same SelfAttention, same AttentionBlock, same SASRec. The diff is in three places: `sample_batch` returns negatives shared by all of a user's positions, shape (batch, num_negs), instead of one per position, shape (batch, seq_len), and draws them with NumPy, with replacement; scoring uses a matmul to score every position against every negative; and BCE is replaced with sampled softmax.
+**What we changed.** Only the loss function. The model is identical to v1: same SelfAttention, same AttentionBlock, same SASRec, except that v1's `predict()` helper is gone, because scoring now happens in the training loop. The changes that matter are in three places: `sample_batch` returns negatives shared by all of a user's positions, shape (batch, num_negs), instead of one per position, shape (batch, seq_len), and draws them with NumPy, with replacement; scoring uses a matmul to score every position against every negative; and BCE is replaced with sampled softmax.
 
 **What sampled softmax does differently.** Instead of a separate yes/no question for each candidate (BCE), sampled softmax asks "which of these 257 items is the correct next one?" The positive competes directly against 256 negatives in one softmax. The probabilities must sum to 1, so the model can't say yes to everything: pushing one item up pushes the others down.
 
@@ -295,22 +295,48 @@ The positive is one term out of 257, so the negatives dominate the early gradien
 
 **What changed.** Same sampled softmax loss as v2, plus five implementation refinements, full-catalog evaluation and resumable checkpoints. v4 is the last single-file version: v5 runs this same script, and v6+ import a shared `sasrec/` package.
 
-**Results on ML-1M (200 epochs, dim=50, blocks=2, heads=1, seed=42, `--device mps`; a CUDA run lands within 0.5 points):**
+**Results on ML-1M (200 epochs, dim=50, blocks=2, heads=1, seed=42, on a Modal A10 with `--device cuda`, commit `d9774e5`; a run on a Mac with `--device mps` lands within 0.5 points):**
 
 | Metric (full-catalog) | v2 (SSM)* | v4 (SSM + refinements) |
 |-----------------------|-----------|------------------------|
-| Val HR@10 | 0.2419 | 0.3189 |
-| Val NDCG@10 | 0.1310 | 0.1760 |
-| Test HR@10 | 0.2262 | 0.3017 |
-| Test NDCG@10 | 0.1256 | 0.1718 |
+| Val HR@10 | 0.2414 | 0.3167 |
+| Val NDCG@10 | 0.1311 | 0.1743 |
+| Test HR@10 | 0.2303 | 0.2993 |
+| Test NDCG@10 | 0.1268 | 0.1707 |
 
-\*`train_v2.py` itself ranks against 100 sampled items. To compare the two on one metric, v2 was trained as is and the same model was then scored with v4's `evaluate` function, which takes it unchanged.
+\*`train_v2.py` itself ranks against 100 sampled items. To compare the two on one metric, v2 was trained as is and the same model was then scored with v4's `evaluate` function, which takes it unchanged:
 
-The refinements add 7 to 8 points of HR@10, on validation and on test.
+<details>
+<summary>The script that produced the v2 column</summary>
 
-Look at what the kind of evaluation does to one model. Ranked against 101 items, v2's validation HR@10 is 0.80. Ranked against all 3,416 items, the same model's is 0.24. Only the full-catalog number says how often the right movie would make a real top 10.
+```python
+# Save as v2_full_catalog.py in the repo root, then run it like train_v2.py: uv run python v2_full_catalog.py --device cuda
+import torch
 
-For reference, Zhai et al. (2024) report SASRec on ML-1M at HR@10 0.2853 and NDCG@10 0.1603 with full-catalog eval. Our v4 is higher (0.3017), but the numbers aren't directly comparable: our ML-1M drops items with fewer than 5 ratings (3,416 items), and theirs keeps the full catalog (3,706 items).
+import train_v2
+import train_v4
+
+
+def score_on_full_catalog(user, model, user_train, user_valid, user_test, num_items, max_len, device, titles):
+    with torch.no_grad():
+        for mode in ("valid", "test"):
+            hr, ndcg = train_v4.evaluate(
+                model.eval(), user_train, user_valid, user_test, len(user_train), num_items, max_len, device, mode=mode
+            )
+            print(f"full catalog, {mode}: HR@10 {hr:.4f} NDCG@10 {ndcg:.4f}")
+
+
+train_v2.demo = score_on_full_catalog  # train_v2.main() calls demo() with the trained model when it finishes
+train_v2.main()
+```
+
+</details>
+
+The refinements add about 7 points of HR@10: 7.5 on validation and 6.9 on test.
+
+Look at what the kind of evaluation does to one model. Ranked against 101 items, v2's validation HR@10 is 0.79. Ranked against all 3,416 items, the same model's is 0.24. Only the full-catalog number says how often the right movie would make a real top 10.
+
+For reference, Zhai et al. (2024) report SASRec on ML-1M at HR@10 0.2853 and NDCG@10 0.1603 with full-catalog eval. Our v4 is higher (0.2993), but the numbers aren't directly comparable: our ML-1M drops items with fewer than 5 ratings (3,416 items), and theirs keeps the full catalog (3,706 items).
 
 **What the refinements do and why they matter:**
 
@@ -351,7 +377,7 @@ Flip both and you have the authors' code. At v4's 2 blocks the choice hardly mat
 
 Others have noticed the mismatch. [pmixer/SASRec.pytorch#47](https://github.com/pmixer/SASRec.pytorch/issues/47) (2025) points it out, and that port has used standard LayerNorm since; they compared at 2 and 3 blocks, where the wirings are close. Many ports still copy the original wiring, among them RecTools' default SASRec layer and the code behind gSASRec. As far as we found, nobody had tied it to SASRec's collapse with depth, which v5 does.
 
-**The lesson.** v1-v3 proved the loss function matters. v4 shows implementation details matter too: 7 to 8 points of full-catalog HR@10 (0.24 to 0.32 on validation) from changes that didn't touch the loss or model capacity. D'Ercoli et al. (2025), re-implementing SASRec and a successor on one codebase, also suspect implementation details behind gaps between papers.
+**The lesson.** v1-v3 proved the loss function matters. v4 shows implementation details matter too: about 7 points of full-catalog HR@10 (0.24 to 0.32 on validation) from changes that didn't touch the loss or model capacity. D'Ercoli et al. (2025), re-implementing SASRec and a successor on one codebase, also suspect implementation details behind gaps between papers.
 
 ## v5: Scaling to ML-20M
 
@@ -532,7 +558,18 @@ v7 with v9's recipe gains about the same, 2.8 points: 0.3452 to 0.3733. On valid
 
 Two lessons for your own data. Train on the time you will have when serving: log the request time and use it as `now_ts`, because a model trained on exact times and given a slightly wrong one did no better than a model with no "now" at all. And read our time-aware numbers (v7 onward) with this in mind: of the 2.7 points "now" adds on the MovieLens test set, 1.2 come from same-second ratings and 0.6 more need a time accurate to seconds.
 
-**Same-second ratings also come in movie-ID order.** MovieLens-20M's ratings file lists each user's ratings by movie ID, and `data.py` keeps the file's order for ratings with the same timestamp, as eSASRec's shared split does. So inside a same-second group, the next movie always has a higher ID than the one before it: in all 4.1 million such pairs in training, and for the held-out movie of every one of the 20.6% of users in the first row of the table above. Nothing the user did put them in that order; the file did. The models learn it anyway. We scored the release models again with only that order changed (test HR@10, 8 blocks, seed 42; [the study](https://github.com/eifuentes/nanoSASRec/issues/51)):
+**Same-second ratings also come in movie-ID order.** MovieLens-20M's ratings file lists each user's ratings by movie ID, and `data.py` keeps the file's order for ratings with the same timestamp, as eSASRec's shared split does. So inside a same-second group, the next movie always has a higher ID than the one before it: in all 4.1 million such pairs in training, and for the held-out movie of every one of the 20.6% of users in the first row of the table above. Nothing the user did put them in that order; the file did. Here are one user's last six ratings as the file lists them:
+
+| Timestamp | Movie ID | Movie | In our split |
+|-----------|----------|-------|--------------|
+| 858275783 | 135 | Down Periscope (1996) | training |
+| 858275783 | 628 | Primal Fear (1996) | training |
+| 858275783 | 802 | Phenomenon (1996) | training |
+| 858275917 | 140 | Up Close and Personal (1996) | training |
+| 858275917 | 719 | Multiplicity (1996) | validation |
+| 858275917 | 743 | Spy Hard (1996) | test |
+
+Nobody knows which of the last three this user rated last. The file's order makes it the one with the highest ID, for this user and every other, so a model that has just read movie 719 with a gap of 0 seconds can rule out every movie with a lower ID. The models learn exactly that. We scored the release models again with only that order changed (test HR@10, 8 blocks, seed 42; [the study](https://github.com/eifuentes/nanoSASRec/issues/51)):
 
 | Test HR@10 | v9 | v7 + v9's recipe | v6 (reads no time) |
 |------------|----|------------------|--------------------|
@@ -552,7 +589,10 @@ What follows from this:
 - **Every ML-20M number on a split that keeps file order carries it**, ours and eSASRec's, from v5 on, and the time-aware ones most, because a gap of 0 is what tells the model it is inside such a group.
 - **HSTU's own preprocessing doesn't keep the order of ties**, which is the largest of the reasons its published numbers sit below ours ([README](README.md#how-these-compare-with-published-results)).
 - **SASRec's lead over HSTU doesn't come from it.** v7 with the recipe is ahead of v9 among everyone else (0.6 points) and with the groups shuffled (0.5), and level with it among the same-second users.
-- **For your own data:** check what order events with the same timestamp arrive in. If the order carries something a live system wouldn't have, shuffle them before splitting.
+
+**The lesson is about building datasets, and it is an anti-pattern to avoid in your own.** A sort that looked harmless ("by time, ties in file order") gave the model a strong hint about the answer for a fifth of the test users, and nothing in the training curves or the metrics shows it; we found it only by asking why our numbers sat above the paper's. When you build a dataset for a recommender, check what order events with the same timestamp arrive in, where that order comes from, and whether a live system would have it. If it wouldn't, break ties at random, or with something the system really knows. More generally, be suspicious of any input that is more exact at evaluation than it will be when serving; the same-second gaps above are the same kind of problem.
+
+We leave the split as it is. There is no right order for ratings saved in the same second: HSTU's preprocessing leaves it arbitrary, eSASRec's keeps the file's, and a shuffle is one more arbitrary choice. Every model in this curriculum trains and is scored on the same split, so the comparisons between versions, which are what the curriculum is for, hold. Only the absolute numbers, and comparisons with numbers from other splits, need the caveat.
 
 **What each piece of the bias is worth.** v7 without one piece at a time (8 blocks, 100 epochs, seed 42, commit `b910df8`):
 

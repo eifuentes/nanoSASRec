@@ -19,7 +19,8 @@ References:
     - Huang, 2025 (arxiv: 2504.09596) - positions counted back from the predicted item
     - D'Ercoli et al., 2025 (arxiv: 2506.14692) - SASRec re-implemented on a common codebase
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - Sampled Softmax loss
-    - Krichene & Rendle, KDD 2020 - sampled evaluation metrics are inflated
+    - Krichene & Rendle, KDD 2020 (doi: 10.1145/3394486.3403226) - sampled evaluation metrics are inflated
+    - Tikhonovich et al., RecSys 2025 (arxiv: 2508.06450) - eSASRec, whose evaluation leaves out the whole history
 """
 
 import argparse
@@ -230,7 +231,7 @@ class SelfAttention(nn.Module):
     Each position scores itself and every earlier position with softmax(Q Kᵀ / sqrt(head_dim)) and
     takes that weighted mix of their values. Each head works in its own head_dim slice of
     embedding_dim, which must divide by num_heads. Dropout on the attention weights
-    (new in v4) regularizes which positions each one attends to.
+    (new in v4) regularizes which positions each position attends to.
 
     Only later positions are masked. Padding slots before a short history stay visible as keys:
     they hold a position embedding and no item. The SASRec authors' code zeroes them instead.
@@ -280,13 +281,13 @@ class SelfAttention(nn.Module):
         # project query, key, value and calculate attention scores
         # each linear layer contains all weights for all heads for efficiency and later breaks them out via reshaping
 
-        # query linear layer transforms each position into "this is what I am looking for?"
+        # query linear layer transforms each position into "what am I looking for?"
         query = self.query_proj(x)  # (batch_size, seq_len, embedding_dim)
         query = query.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
         )  # (batch_size, num_heads, seq_len, head_dim)
 
-        # key linear layer transforms each position into "this is what I advertise about myself so queries can find me?"
+        # key linear layer transforms each position into "what do I offer that queries can match?"
         key = self.key_proj(key_value_input)  # (batch_size, seq_len, embedding_dim)
         key = key.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -294,7 +295,7 @@ class SelfAttention(nn.Module):
         # transpose key for future matrix multiply so dimensions line up with query tensor
         key = key.transpose(-2, -1)  # (batch_size, num_heads, head_dim, seq_len)
 
-        # value linear layer transforms each position into "this is the information I pass along when attended to?"
+        # value linear layer transforms each position into "what do I pass along when attended to?"
         value = self.value_proj(key_value_input)  # (batch_size, seq_len, embedding_dim)
         value = value.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -318,7 +319,7 @@ class SelfAttention(nn.Module):
         # apply dropout to further regularize attention task
         attn_weights = self.attn_dropout(attn_weights)
 
-        # Given the attention weights, does a weighted combination of each positions "value" representation
+        # Given the attention weights, does a weighted combination of each position's "value" representation
         attn_output = torch.matmul(attn_weights, value)  # (batch_size, num_heads, seq_len, head_dim)
         # Recombine heads by reshaping, making data layout contiguous first then condensing head_dim back to embedding_dim
         attn_output = (
@@ -384,8 +385,8 @@ class AttentionBlock(nn.Module):
         self.dropout_ffn = nn.Dropout(p=dropout_rate)
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        # forward attention: the queries always read LayerNorm(x)
         """x: (batch_size, seq_len, embedding_dim) -> the same shape."""
+        # the queries always read LayerNorm(x); the keys and values may read x (--attention-block-kv-from)
         normed = self.norm_attn(x)
         y = self.attn(normed, mask=mask, key_value_input=x if self.is_kv_from_input else None)
         # dropout on the attention sublayer's output (the dropout on the attention weights, new in
@@ -403,7 +404,7 @@ class AttentionBlock(nn.Module):
 
 
 class SASRec(nn.Module):
-    """SASRec with v4's refinements: truncated normal init, reversed position embeddings, attention
+    """SASRec with v4's refinements: normal init with std 1/sqrt(d), reversed position embeddings, attention
     dropout and a configurable feed-forward network.
 
     The output at position t is the model's guess at the embedding of item t + 1, scored against
@@ -450,7 +451,7 @@ class SASRec(nn.Module):
                 for _ in range(num_blocks)
             ]
         )
-        # Apply truncated normal weight initialization
+        # normal init with std 1/sqrt(d) (init_weights explains why nothing is truncated)
         self.apply(lambda m: init_weights(m, embedding_dim))
         # create boolean mask to protect causality in forward pass
         # aka each position not having scores associated with positions to the right of it
@@ -870,11 +871,11 @@ def main():
     for epoch in range(start_epoch, args.epochs):
         # enter train mode for model to update model params
         model.train()
-        # initialize epoch loss to log every iteration
+        # sum the loss over the epoch's batches, to log its average at the end
         epoch_loss = 0.0
         # iterate over batches per epoch and update model parameters given loss
         for batch_idx in range(batches_per_epoch):
-            # Zero out last loops gradient accumulations
+            # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
             # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
@@ -910,8 +911,9 @@ def main():
             # Calculate Sampled Softmax (SSM) loss
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
             # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
-            # about 88, and inf / inf gives NaN. This won't happen in early training but could in
-            # later epochs as the model becomes more confident. Multiplying by the padding mask
+            # about 88 (inf / inf gives NaN), and a probability below about 1e-45 rounds to 0, whose
+            # log is -inf. v4's small init keeps the first scores small, so this won't happen early in
+            # training, but it could later as the model becomes more confident. Multiplying by the padding mask
             # below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the stable
             # logsumexp form (sasrec/loss.py).
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)

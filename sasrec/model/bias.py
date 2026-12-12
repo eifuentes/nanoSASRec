@@ -123,8 +123,7 @@ class RelativeAttentionBias(nn.Module):
         # so the farthest a key can be from its query is max_seq_len - 2 steps
         max_distance = max_seq_len - 2
         if position_bias == "per-distance":
-            # one row per distance 0..max_distance. Distances are clamped to max_distance, so the
-            # last row also covers "this far back or further" if a longer sequence ever shows up.
+            # one row per distance 0..max_distance, the farthest a key can be at the training length
             self.position_table = nn.Embedding(num_embeddings=max_distance + 1, embedding_dim=bias_dim)
         if time_bias == "log128":
             # learns how time gaps between interactions affect attention. Items consumed minutes
@@ -138,7 +137,7 @@ class RelativeAttentionBias(nn.Module):
             positions = torch.arange(max_seq_len - 1)
             distances = positions.unsqueeze(1) - positions.unsqueeze(0)  # (max_seq_len - 1, max_seq_len - 1)
             # negative distances are future keys, masked anyway; clamp them to row 0
-            buckets = distances.clamp(min=0, max=max_distance)
+            buckets = distances.clamp(min=0)
             self.register_buffer("position_buckets", buckets, persistent=False)
 
     def forward(self, seq_len: int, time_buckets: Optional[torch.Tensor] = None) -> Optional[torch.Tensor]:

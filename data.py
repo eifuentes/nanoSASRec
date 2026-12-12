@@ -466,7 +466,10 @@ def main():
         titles_writer(args.data_dir, out_dir)
 
     print(f"\n{'=' * 60}")
-    print("  Done! Run any train_v*.py script, or the v5 and v10 sweeps, to start training.")
+    if args.split == "train-valid-test":
+        print("  Done! Run any train_v*.py script, or the v5 and v10 sweeps, to start training.")
+    else:
+        print("  Done! v6+ train on this split; v1-v4 and the sweeps need --split train-valid-test.")
     print(f"{'=' * 60}\n")
 
 

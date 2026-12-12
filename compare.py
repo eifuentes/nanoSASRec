@@ -47,7 +47,7 @@ from sasrec.model import HSTU, SASRec
 
 METRICS = ("HR", "NDCG")
 STDS = 2  # a gap counts when it is more than 2 standard deviations of its noise from zero
-Z_95 = 1.96  # exactly 95% of a normal variable lies within 1.96 standard deviations (bootstrap check)
+Z_95 = 1.96  # about 95% of a normal variable lies within 1.96 standard deviations (bootstrap check)
 
 
 def build_model(script: str, args: argparse.Namespace, num_items: int) -> torch.nn.Module:

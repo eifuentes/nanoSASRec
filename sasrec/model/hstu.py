@@ -24,7 +24,7 @@ normalization.
 References:
     - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU architecture
     - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers
-    - Bachlechner et al., 2020 (arxiv: 2003.04887) - ReZero residual scaling
+    - Bachlechner et al., UAI 2021 (arxiv: 2003.04887) - ReZero residual scaling
 """
 
 import math

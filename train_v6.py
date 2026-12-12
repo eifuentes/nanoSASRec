@@ -15,7 +15,7 @@ Run: `uv run python train_v6.py --device cuda`
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
-    - Bachlechner et al., 2020 (arxiv: 2003.04887) - ReZero residual scaling
+    - Bachlechner et al., UAI 2021 (arxiv: 2003.04887) - ReZero residual scaling
     - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers, depth scaling analysis
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - Sampled Softmax loss
 """
@@ -146,11 +146,11 @@ def main():
     for epoch in range(start_epoch, args.epochs):
         # enter train mode for model to update model params
         model.train()
-        # initialize epoch loss to log every iteration
+        # sum the loss over the epoch's batches, to log its average at the end
         epoch_loss = 0.0
         # iterate over batches per epoch and update model parameters given loss
         for batch_idx in range(batches_per_epoch):
-            # Zero out last loops gradient accumulations
+            # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
             # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
@@ -257,6 +257,8 @@ def main():
 
     # with data.py --split train there is no test set: the last epoch's weights are the model
     if not has_test:
+        if not args.checkpoint_every:  # --checkpoint-every 0 saved nothing during training; keep the final model
+            checkpoint.save(run_checkpoint_dir, args.epochs, model, optimizer, args)
         print(f"No test items in this split, so no test metrics. Last checkpoint: {run_checkpoint_dir}")
         return
 

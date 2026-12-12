@@ -42,7 +42,10 @@ def init_weights(module: nn.Module, embedding_dim: int):
 
     The call is trunc_normal_, but nothing is cut: its default cutoffs, a=-2 and b=2, are absolute
     values, not multiples of std. At std 1/sqrt(50) = 0.14 they sit 14 std out, so this is a plain
-    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std, as hstu.py does.)
+    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std, as hstu.py does.) One
+    exception: about one draw in 20 million lands exactly on the lower cutoff, so a model with
+    millions of weights can start with a single weight at -2 (DETAILS.md, "A stray weight in the
+    v4-v7 init").
     """
     std = 1.0 / (embedding_dim**0.5)
     if isinstance(module, nn.Embedding):
@@ -315,7 +318,7 @@ class SASRec(nn.Module):
                 for _ in range(num_blocks)
             ]
         )
-        # Apply truncated normal weight initialization
+        # normal init with std 1/sqrt(d) (init_weights explains why nothing is truncated)
         self.apply(lambda m: init_weights(m, embedding_dim))
         # create boolean mask to protect causality in forward pass
         # aka each position not having scores associated with positions to the right of it

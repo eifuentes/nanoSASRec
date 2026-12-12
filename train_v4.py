@@ -209,7 +209,9 @@ def init_weights(module: nn.Module, embedding_dim: int):
 
     The call is trunc_normal_, but nothing is cut: its default cutoffs, a=-2 and b=2, are absolute
     values, not multiples of std. At std 1/sqrt(50) = 0.14 they sit 14 std out, so this is a plain
-    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std.)
+    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std.) One exception: about one
+    draw in 20 million lands exactly on the lower cutoff, so a model with millions of weights can
+    start with a single weight at -2 (DETAILS.md, "A stray weight in the v4-v7 init").
     """
     std = 1.0 / (embedding_dim**0.5)
     if isinstance(module, nn.Embedding):
@@ -913,9 +915,9 @@ def main():
             # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
             # about 88 (inf / inf gives NaN), and a probability below about 1e-45 rounds to 0, whose
             # log is -inf. v4's small init keeps the first scores small, so this won't happen early in
-            # training, but it could later as the model becomes more confident. Multiplying by the padding mask
-            # below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the stable
-            # logsumexp form (sasrec/loss.py).
+            # training, but it could later as the model becomes more confident. Multiplying by the
+            # padding mask below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the
+            # stable logsumexp form (sasrec/loss.py).
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(

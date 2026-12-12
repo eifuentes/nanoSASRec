@@ -132,7 +132,7 @@ def main():
     model = model.to(device)
 
     # create and setup Adam optimizer
-    # betas=(0.9, 0.98) from original Transformer paper, PyTorch default is (0.9, 0.999)
+    # betas=(0.9, 0.98) from Vaswani et al. (2017), PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
     batches_per_epoch = len(train_users) // args.batch_size
     print("Estimate batches per epoch:", batches_per_epoch)
@@ -183,11 +183,12 @@ def main():
                 output_embedding_seq, neg_embedding_seq.transpose(1, 2)
             )  # size(batch_size, seq_len, num_negs)
 
-            # Calculate Sampled Softmax Loss (SSML)
+            # Calculate Sampled Softmax (SSM) loss
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
             # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
-            # about 88, and inf / inf gives NaN. It is kept here so v6 changes only the residual gate;
-            # v7 moves to the stable logsumexp form in sasrec/loss.py.
+            # about 88 (inf / inf gives NaN), and a probability below about 1e-45 rounds to 0, whose
+            # log is -inf. It is kept here so v6 changes only the residual gate; v7 moves to the
+            # stable logsumexp form in sasrec/loss.py.
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(
@@ -201,7 +202,7 @@ def main():
             # loss = torch.logsumexp(logits_seq, dim=-1) - pos_logits_seq
             # -----
 
-            # Apply mask to remove sequences that have padding values as positive targets
+            # Apply mask to remove positions that have padding values as positive targets
             # which are invalid targets and add noise to the loss signal
             # Example:
             # original (padded):  [0, 0, 0, A, B, C]

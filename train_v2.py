@@ -597,9 +597,9 @@ def main():
             # about 88 (inf / inf gives NaN), and a probability below about 1e-45 rounds to 0, whose
             # log is -inf. With PyTorch's default N(0, 1) embeddings the scores are largest at the
             # start of training (std about sqrt(dim)), so this is safe at the default --dim 50 but
-            # gives an infinite loss on the first step from about --dim 224 (v5's 256 included). Multiplying by the padding mask
-            # below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the stable
-            # logsumexp form (sasrec/loss.py).
+            # gives an infinite loss on the first step from about --dim 224 (v5's 256 included).
+            # Multiplying by the padding mask below doesn't hide it: NaN * 0 and inf * 0 are both
+            # NaN. v7+ use the stable logsumexp form (sasrec/loss.py).
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(

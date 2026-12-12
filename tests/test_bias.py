@@ -1,8 +1,9 @@
 """Tests for the relative attention bias (sasrec/model/bias.py), shared by v7's SASRec and v8+'s HSTU."""
 
+import math
+
 import pytest
 import torch
-import torch.nn.functional as F
 
 from sasrec.model import HSTU, SASRec
 from sasrec.model.bias import (
@@ -22,13 +23,15 @@ def test_log128_time_keeps_long_gaps_apart():
     assert bucket_log_time(torch.tensor([0, 1, -5])).tolist() == [0, 0, 0]  # 0 s, 1 s and future keys share 0
 
 
-def test_log128_matches_hstu_bucketization():
-    # HSTU's time bucketing (Zhai et al. 2024), written out
-    def reference(x):
-        return torch.clamp((torch.log(torch.abs(x).clamp(min=1)) / 0.301).long(), min=0, max=128)
-
-    gaps = torch.randint(0, 10**10, (5_000,))
-    assert torch.equal(bucket_log_time(gaps), reference(gaps))
+def test_log128_is_floor_of_ln_gap_over_0_301():
+    # the bucket formula of HSTU's time bias (Zhai et al. 2024), one gap at a time in plain Python
+    gaps = torch.randint(0, 10**10, (2_000,))
+    by_hand = [min(128, int(math.log(max(gap, 1)) / 0.301)) for gap in gaps.tolist()]
+    got = bucket_log_time(gaps).tolist()
+    # the module works in float32 and Python in float64, so a gap whose ln(gap) / 0.301 is almost a
+    # whole number may land one bucket apart
+    assert all(abs(g - h) <= 1 for g, h in zip(got, by_hand))
+    assert sum(g != h for g, h in zip(got, by_hand)) <= 5
 
 
 def test_per_distance_learns_one_value_per_distance_with_a_spillover_row():
@@ -39,49 +42,31 @@ def test_per_distance_learns_one_value_per_distance_with_a_spillover_row():
     assert torch.equal(bias.position_buckets, distances.clamp(min=0))
 
 
-def _reference_relative_bias(pos_w, ts_w, all_timestamps):
-    """HSTU's relative position and time bias (Zhai et al. 2024), written out as a reference."""
-    B = all_timestamps.size(0)
-    N = all_timestamps.size(1)
-    t = F.pad(pos_w[: 2 * N - 1], [0, N]).repeat(N)
-    t = t[..., :-N].reshape(1, N, 3 * N - 2)
-    r = (2 * N - 1) // 2
-    ext_timestamps = torch.cat([all_timestamps, all_timestamps[:, N - 1 : N]], dim=1)
-    bucketed_timestamps = torch.clamp(
-        (
-            torch.log(torch.abs(ext_timestamps[:, 1:].unsqueeze(2) - ext_timestamps[:, :-1].unsqueeze(1)).clamp(min=1))
-            / 0.301
-        ).long(),
-        min=0,
-        max=128,
-    ).detach()
-    rel_pos_bias = t[:, :, r:-r]
-    rel_ts_bias = torch.index_select(ts_w, dim=0, index=bucketed_timestamps.view(-1)).view(B, N, N)
-    return rel_pos_bias + rel_ts_bias
-
-
-def test_per_distance_and_log128_reproduce_hstus_bias():
-    # HSTU's position bias is a vector of 2N - 1 values indexed by j - i; on the causal side
-    # (i >= j) that's one value per distance d = i - j, stored at w[N - 1 - d].
+def test_bias_is_one_position_value_plus_one_time_value_per_pair():
+    # HSTU's relative attention bias (Zhai et al. 2024): for query position i and an earlier key j,
+    #     bias[i, j] = position_value[i - j] + time_value[bucket(ts[i + 1] - ts[j])]
+    # Here that is computed one pair at a time and compared with the module.
     torch.manual_seed(0)
     N = 8
-    pos_w, ts_w = torch.randn(2 * N - 1), torch.randn(129)
-    timestamps = torch.cumsum(torch.randint(0, 10**6, (3, N)), dim=1)
-
-    ours = RelativeAttentionBias(
+    bias = RelativeAttentionBias(
         max_seq_len=N + 1, num_heads=4, position_bias="per-distance", time_bias="log128", per_head=False
     )
     with torch.no_grad():
-        ours.position_table.weight[:, 0] = pos_w[N - 1 - torch.arange(N)]
-        ours.time_table.weight[:, 0] = ts_w
-    # HSTU measures each gap from the item being predicted, ts[i + 1] - ts[j], as time_gaps() does.
-    # The reference has no time after the last item, so it repeats the last timestamp as "now".
-    with_now = torch.cat([timestamps, timestamps[:, -1:]], dim=1)
+        bias.position_table.weight.normal_()
+        bias.time_table.weight.normal_()
+    timestamps = torch.cumsum(torch.randint(0, 10**6, (3, N + 1)), dim=1)  # N items' times, then now_ts
     with torch.no_grad():
-        got = ours(N, bucket_time(time_gaps(with_now), "log128"))[:, 0]  # one value shared by all heads
-    expected = _reference_relative_bias(pos_w, ts_w, timestamps)
-    causal = torch.tril(torch.ones(N, N, dtype=torch.bool))
-    assert torch.allclose(got[:, causal], expected[:, causal])
+        got = bias(N, bucket_time(time_gaps(timestamps), "log128"))[:, 0]  # one value shared by all heads
+
+    position_value = bias.position_table.weight[:, 0]
+    time_value = bias.time_table.weight[:, 0]
+    for user in range(3):
+        for i in range(N):
+            for j in range(i + 1):  # the keys position i may attend to: itself and earlier items
+                gap = timestamps[user, i + 1] - timestamps[user, j]  # from position i's "now" back to item j
+                bucket = bucket_log_time(gap)  # the formula itself is checked in the test above
+                expected = position_value[i - j] + time_value[bucket]
+                assert torch.isclose(got[user, i, j], expected)
 
 
 def test_bias_shapes_per_head_and_shared():

@@ -49,7 +49,7 @@ A hand-picked test user, scored by v4 on ML-1M. The model never trains on the gr
 | `train_v1.py` | Vanilla SASRec + BCE loss | ML-1M | BCE overconfidence problem |
 | `train_v2.py` | Sampled softmax loss | ML-1M | Competition between candidates fixes ranking |
 | `train_v3.py` | gBCE loss + calibration | ML-1M | Calibration needs 2x the epochs; sampled softmax still ranks better |
-| `train_v4.py` | Init, reversed positions, dropout, full-catalog eval, block-wiring flags | ML-1M | Implementation details add +13% NDCG on sampled validation |
+| `train_v4.py` | Init, reversed positions, dropout, full-catalog eval, block-wiring flags | ML-1M | Implementation details add 7 to 8 points of HR@10 over v2 (0.24 to 0.32 on validation) |
 | `train_v5.sh` | Depth and block-wiring ablation (2/4/8/16 blocks) | ML-20M | Depth helps with pre-LN blocks; the original code's wiring fails to train from 8 blocks |
 | `train_v6.py` | Gated residuals (ReZero) | ML-20M | 8 blocks with ReZero match 16 blocks without it |
 | `train_v7.py` | Relative position + time bias, from HSTU | ML-20M | Adds 4.1 points of HR@10 to SASRec, nearly all from time (with MovieLens caveats, see Benchmarks) |

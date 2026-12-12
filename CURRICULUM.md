@@ -297,24 +297,24 @@ The positive is one term out of 257, so the negatives dominate the early gradien
 
 **Results on ML-1M (200 epochs, dim=50, blocks=2, heads=1, seed=42, `--device mps`; a CUDA run lands within 0.5 points):**
 
-| Metric | v2 (SSM) | v4 (SSM + refinements) |
-|--------|----------|------------------------|
-| Val HR@10 (sampled, 100 negatives)* | 0.7978 | 0.8490 |
-| Val NDCG@10 (sampled, 100 negatives)* | 0.5665 | 0.6392 |
-| Val HR@10 (full-catalog) | — | 0.3189 |
-| Val NDCG@10 (full-catalog) | — | 0.1760 |
-| Test HR@10 (full-catalog) | — | 0.3017 |
-| Test NDCG@10 (full-catalog) | — | 0.1718 |
+| Metric (full-catalog) | v2 (SSM)* | v4 (SSM + refinements) |
+|-----------------------|-----------|------------------------|
+| Val HR@10 | 0.2419 | 0.3189 |
+| Val NDCG@10 | 0.1310 | 0.1760 |
+| Test HR@10 | 0.2262 | 0.3017 |
+| Test NDCG@10 | 0.1256 | 0.1718 |
 
-\*v4's sampled validation numbers come from an earlier run of v4 that still validated against 100 sampled negatives. They are kept so v2 and v4 can be compared on the same metric.
+\*`train_v2.py` itself ranks against 100 sampled items. To compare the two on one metric, v2 was trained as is and the same model was then scored with v4's `evaluate` function, which takes it unchanged.
 
-Look at the gap between the two kinds of validation. Ranked against 101 items, v4's validation HR@10 is 0.85. Ranked against all 3,416 items, it is 0.32, close to the test HR@10 of 0.30. Same model, two very different numbers, and only the full-catalog one predicts test.
+The refinements add 7 to 8 points of HR@10, on validation and on test.
+
+Look at what the kind of evaluation does to one model. Ranked against 101 items, v2's validation HR@10 is 0.80. Ranked against all 3,416 items, the same model's is 0.24. Only the full-catalog number says how often the right movie would make a real top 10.
 
 For reference, Zhai et al. (2024) report SASRec on ML-1M at HR@10 0.2853 and NDCG@10 0.1603 with full-catalog eval. Our v4 is higher (0.3017), but the numbers aren't directly comparable: our ML-1M drops items with fewer than 5 ratings (3,416 items), and theirs keeps the full catalog (3,706 items).
 
 **What the refinements do and why they matter:**
 
-- **Normal weight init with `std=1/sqrt(d)`** is likely the biggest contributor; we didn't ablate the refinements one at a time. (The code calls `trunc_normal_`, but its default cutoffs at ±2 are far outside this range, so nothing is cut.) PyTorch initializes embeddings from N(0,1), so each element has variance 1. The model scores an item by a dot product of its output, which a LayerNorm keeps at about unit scale per feature, with the item's embedding. Over dim=50 that dot product has variance about 50, so the first scores land around ±7 (sqrt(50)), and the sampled softmax starts far from chance. Attention itself is fine: each block normalizes its input before the queries and keys, so the embedding scale never reaches the attention scores. With `std=1/sqrt(d)` the first scores start near unit scale. v2 started at loss 17.8 against 5.55 for guessing; v4 started at 5.4 and reached v2's final HR by epoch 40 (in that earlier sampled-validation run).
+- **Normal weight init with `std=1/sqrt(d)`** is likely the biggest contributor; we didn't ablate the refinements one at a time. (The code calls `trunc_normal_`, but its default cutoffs at ±2 are far outside this range, so nothing is cut.) PyTorch initializes embeddings from N(0,1), so each element has variance 1. The model scores an item by a dot product of its output, which a LayerNorm keeps at about unit scale per feature, with the item's embedding. Over dim=50 that dot product has variance about 50, so the first scores land around ±7 (sqrt(50)), and the sampled softmax starts far from chance. Attention itself is fine: each block normalizes its input before the queries and keys, so the embedding scale never reaches the attention scores. With `std=1/sqrt(d)` the first scores start near unit scale. v2 started at loss 17.8 against 5.55 for guessing; v4 started at 5.4 and passed v2's final full-catalog validation HR@10 (0.24) between epochs 40 and 60 of 200.
 - **Reversed positional embeddings** number positions back from the prediction, so index 0 is always the most recent item. Huang (2025, arxiv: 2504.09596) argues positions should count back from the item being predicted, and reversing the window does that for the last position. Here it changes nothing: every sequence is left-padded to the same length, so forward numbering already puts the prediction in a fixed slot, and the two orders are the same table with its rows relabeled. Reversal matters when sequence lengths vary, as with right padding.
 - **Attention weight dropout** was missing in v1-v3. Standard Transformer implementations (e.g. tensor2tensor) apply dropout to the attention weights after softmax, not just to the output. One line, standard practice.
 - **Two cleanups:** the causal mask is built once as a registered buffer instead of every forward pass, and the feed-forward activation and hidden size are configurable.
@@ -351,7 +351,7 @@ Flip both and you have the authors' code. At v4's 2 blocks the choice hardly mat
 
 Others have noticed the mismatch. [pmixer/SASRec.pytorch#47](https://github.com/pmixer/SASRec.pytorch/issues/47) (2025) points it out, and that port has used standard LayerNorm since; they compared at 2 and 3 blocks, where the wirings are close. Many ports still copy the original wiring, among them RecTools' default SASRec layer and the code behind gSASRec. As far as we found, nobody had tied it to SASRec's collapse with depth, which v5 does.
 
-**The lesson.** v1-v3 proved the loss function matters. v4 shows implementation details matter too: +6% HR and +13% NDCG on sampled validation from changes that didn't touch the loss or model capacity. D'Ercoli et al. (2025), re-implementing SASRec and a successor on one codebase, also suspect implementation details behind gaps between papers.
+**The lesson.** v1-v3 proved the loss function matters. v4 shows implementation details matter too: 7 to 8 points of full-catalog HR@10 (0.24 to 0.32 on validation) from changes that didn't touch the loss or model capacity. D'Ercoli et al. (2025), re-implementing SASRec and a successor on one codebase, also suspect implementation details behind gaps between papers.
 
 ## v5: Scaling to ML-20M
 

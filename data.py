@@ -274,39 +274,6 @@ def reindex_and_split(interactions: list, split: str = "train-valid-test") -> Da
 
 
 # ---------------------------------------------------------------------------
-# Write to canonical format
-# ---------------------------------------------------------------------------
-
-
-def write_txt(dataset: DatasetSplit, out_path: str):
-    """
-    Write a plain-text copy of every user's history, one line per user, oldest item first:
-      user_id item_id_1 item_id_2 ... item_id_n
-
-    This is the FULL sequence per user (train + valid + test concatenated), whatever the split;
-    metadata.json records which split split.json holds. The training scripts read split.json,
-    not this file; it is there to look at.
-    """
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    with open(out_path, "w") as f:
-        for u in range(1, dataset.num_users + 1):
-            full_seq = dataset.user_train.get(u, []) + dataset.user_valid.get(u, []) + dataset.user_test.get(u, [])
-            items_str = " ".join(str(i) for i in full_seq)
-            f.write(f"{u} {items_str}\n")
-
-    print(f"\n  Wrote {out_path}")
-    print(f"  Users: {dataset.num_users}, Items: {dataset.num_items}")
-
-    # compute stats
-    total_actions = sum(
-        len(dataset.user_train.get(u, [])) + len(dataset.user_valid.get(u, [])) + len(dataset.user_test.get(u, []))
-        for u in range(1, dataset.num_users + 1)
-    )
-    print(f"  Total interactions: {total_actions}")
-    print(f"  Avg sequence length: {total_actions / dataset.num_users:.1f}")
-
-
-# ---------------------------------------------------------------------------
 # Write the split as JSON for train_v*.py to load
 # ---------------------------------------------------------------------------
 
@@ -489,9 +456,7 @@ def main():
 
     # step 4: write outputs
     out_dir = os.path.join(args.data_dir, args.dataset)
-    txt_path = os.path.join(out_dir, f"{args.dataset}.txt")
     print("\n[4/4] Writing outputs ...")
-    write_txt(dataset, txt_path)
     write_split(dataset, out_dir)
     write_metadata(args.dataset, dataset, len(filtered), ds["kcore"], out_dir)
 

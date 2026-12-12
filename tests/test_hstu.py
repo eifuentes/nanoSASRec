@@ -6,33 +6,35 @@ import torch.nn.functional as F
 
 from sasrec.model import HSTU
 from sasrec.model.bias import RelativeAttentionBias
-from sasrec.model.hstu import HSTULayer
+from sasrec.model.hstu import HSTU_NORM_EPS, HSTULayer
 
 NUM_ITEMS = 30
 
 
-def _reference_layer(x, uvqk, o_weight, o_bias, rel_attn_bias, num_heads, eps=1e-6):
-    """The HSTU layer (Zhai et al. 2024), written out densely as a reference.
+def _layer_by_hand(x, projection, out_weight, out_bias, bias, num_heads):
+    """The HSTU layer's equations (Zhai et al. 2024, and CURRICULUM v8), one head at a time:
 
-    The variant behind the paper's ML-20M numbers: relative bias, SiLU on the projections, and U
-    gating the normalized attention output. In eval mode (no dropout), for sequences without
-    padding. uvqk is HSTU's (D, 4D) parameter, used as normed_x @ uvqk.
+        U, V, Q, K = split(SiLU(LayerNorm(x) · W))
+        A          = SiLU(Q·Kᵀ + bias) / n, keeping only keys at or before the query
+        y          = x + Linear(U ⊙ LayerNorm(A·V))
+
+    No dropout and no padding. projection is W, (dim, 4 * dim); bias is (n, n), shared by the heads.
     """
-    B, n, D = x.shape
-    normed_x = F.layer_norm(x, normalized_shape=[D], eps=eps)
-    batched_mm_output = F.silu(torch.matmul(normed_x, uvqk))
-    u, v, q, k = torch.split(batched_mm_output, [D, D, D, D], dim=-1)
-    qk_attn = torch.einsum("bnhd,bmhd->bhnm", q.view(B, n, num_heads, -1), k.view(B, n, num_heads, -1))
-    qk_attn = qk_attn + rel_attn_bias.unsqueeze(1)
-    qk_attn = F.silu(qk_attn) / n
-    invalid_attn_mask = 1.0 - torch.triu(torch.ones(n, n), diagonal=1)
-    qk_attn = qk_attn * invalid_attn_mask.unsqueeze(0).unsqueeze(0)
-    attn_output = torch.einsum("bhnm,bmhd->bnhd", qk_attn, v.reshape(B, n, num_heads, -1)).reshape(B, n, D)
-    o_input = u * F.layer_norm(attn_output, normalized_shape=[D], eps=eps)
-    return F.linear(o_input, o_weight, o_bias) + x
+    n, dim = x.shape[-2:]
+    head_dim = dim // num_heads
+    u, v, q, k = F.silu(F.layer_norm(x, [dim], eps=HSTU_NORM_EPS) @ projection).chunk(4, dim=-1)
+    may_attend = torch.ones(n, n).tril()  # row = query, column = key
+    mixed = []
+    for h in range(num_heads):
+        cols = slice(h * head_dim, (h + 1) * head_dim)  # each head works in its own slice of dim
+        scores = q[..., cols] @ k[..., cols].transpose(-1, -2) + bias  # (batch, n, n)
+        weights = F.silu(scores) / n * may_attend
+        mixed.append(weights @ v[..., cols])
+    gated = u * F.layer_norm(torch.cat(mixed, dim=-1), [dim], eps=HSTU_NORM_EPS)
+    return x + gated @ out_weight.T + out_bias
 
 
-def test_layer_matches_the_reference_hstu_layer():
+def test_layer_matches_the_equations_computed_by_hand():
     torch.manual_seed(0)
     seq_len, dim, heads = 8, 16, 4
     bias = RelativeAttentionBias(
@@ -45,10 +47,10 @@ def test_layer_matches_the_reference_hstu_layer():
     mask = torch.triu(torch.ones(seq_len, seq_len, dtype=torch.bool), diagonal=1).expand(2, 1, seq_len, seq_len)
     with torch.no_grad():
         ours = layer(x, mask=mask)
-        reference = _reference_layer(
-            x, layer.uvqk_proj.weight.T, layer.out_proj.weight, layer.out_proj.bias, bias(seq_len)[:, 0], heads
+        by_hand = _layer_by_hand(
+            x, layer.uvqk_proj.weight.T, layer.out_proj.weight, layer.out_proj.bias, bias(seq_len)[0, 0], heads
         )
-    assert torch.allclose(ours, reference, atol=1e-5)
+    assert torch.allclose(ours, by_hand, atol=1e-5)
 
 
 def _model(**kwargs):

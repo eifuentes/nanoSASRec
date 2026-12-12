@@ -8,7 +8,7 @@ removed, and we check where the held-out item lands:
     HR@K    1 if the held-out item is in the top K, else 0
     NDCG@K  1 / log2(rank + 2) if it is in the top K (rank 0 is the top), else 0
 
-Both are averaged over all users. CURRICULUM.md ("Reading the Metrics") explains them in full.
+Both are averaged over the users with a held-out item (all of them on MovieLens). CURRICULUM.md ("Reading the Metrics") explains them in full.
 rank_held_out() returns each user's rank, which compare.py uses to test whether two runs differ.
 """
 

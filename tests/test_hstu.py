@@ -79,7 +79,20 @@ def test_padding_changes_nothing():
         assert torch.allclose(model(items, timestamps), model(padded, padded_ts)[:, 4:], atol=1e-5)
 
 
-def test_hstu_init_and_input_scale():
+@pytest.mark.parametrize("init, scale", [("hstu", 16.0), ("sasrec", 1.0)])
+def test_hstu_scales_item_embeddings_by_sqrt_dim(init, scale):
+    # HSTU's init multiplies the item embeddings by sqrt(dim) = 16 before the first layer; SASRec's doesn't
+    # no position embeddings, so the first layer reads the items alone
+    model = HSTU(NUM_ITEMS, 9, 0.0, 256, num_blocks=1, num_heads=8, init=init, abs_pos_emb=False).eval()
+    seen = []
+    model.hstu_layers[0].register_forward_pre_hook(lambda layer, args, kwargs: seen.append(args[0]), with_kwargs=True)
+    items = torch.randint(1, NUM_ITEMS + 1, (2, 8))
+    with torch.no_grad():
+        model(items, torch.cumsum(torch.randint(0, 100, (2, 9)), dim=1))
+        assert torch.allclose(seen[0], model.item_embedding_table(items) * scale)
+
+
+def test_hstu_init():
     torch.manual_seed(0)
     model = HSTU(2_000, 200, dropout_rate=0.0, embedding_dim=256, num_blocks=1, num_heads=8)
     items = model.item_embedding_table.weight[1:]

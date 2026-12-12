@@ -37,7 +37,7 @@ These are intentional choices, not bugs. v1-v3 keep PyTorch's default initializa
 
 **Avg loss (Sampled Softmax, or SSM, v2/v4+):** Each training step, the model sees 1 correct item and N random wrong items (256 in every version) and has to pick the right one. The loss measures how badly it fails at this. If the model has no idea and guesses uniformly across 257 candidates, the probability of guessing right is 1/257 and the loss is -log(1/257) ≈ 5.55. As the model learns, it assigns higher probability to the correct item and the loss drops. The `~X% correct` in the training output is exp(-loss): roughly the probability the model gives the correct item among the 257 candidates.
 
-v2, v4 and v6 write sampled softmax as explicit `exp/sum/log`, which mirrors the equation but can overflow for very large logits. v7+ use the stable `logsumexp` form of the same loss (`sasrec/loss.py`).
+v2, v4 and v6 write sampled softmax as explicit `exp/sum/log`, which mirrors the equation but breaks for large scores: `exp` overflows, or the probability rounds to 0 and its log is -infinity. v7+ use the stable `logsumexp` form of the same loss (`sasrec/loss.py`).
 
 | Loss | ~P(correct) | What's happening |
 |------|-------------|------------------|
@@ -188,7 +188,7 @@ Estimate batches per epoch: 47
 
 ### Takeaway
 
-**What we changed.** Only the loss function. The model is identical to v1: same SelfAttention, same AttentionBlock, same SASRec. The diff is in three places: `sample_batch` returns negatives shared by all of a user's positions, shape (batch, num_negs), instead of one per position, shape (batch, seq_len), and draws them with NumPy, with replacement; scoring uses a matmul to score every position against every negative; and BCE is replaced with sampled softmax.
+**What we changed.** Only the loss function. The model is identical to v1: same SelfAttention, same AttentionBlock, same SASRec, except that v1's `predict()` helper is gone, because scoring now happens in the training loop. The changes that matter are in three places: `sample_batch` returns negatives shared by all of a user's positions, shape (batch, num_negs), instead of one per position, shape (batch, seq_len), and draws them with NumPy, with replacement; scoring uses a matmul to score every position against every negative; and BCE is replaced with sampled softmax.
 
 **What sampled softmax does differently.** Instead of a separate yes/no question for each candidate (BCE), sampled softmax asks "which of these 257 items is the correct next one?" The positive competes directly against 256 negatives in one softmax. The probabilities must sum to 1, so the model can't say yes to everything: pushing one item up pushes the others down.
 
@@ -310,7 +310,7 @@ The positive is one term out of 257, so the negatives dominate the early gradien
 <summary>The script that produced the v2 column</summary>
 
 ```python
-# v2_full_catalog.py, in the repo root. Run it like train_v2.py: python v2_full_catalog.py --device cuda
+# Save as v2_full_catalog.py in the repo root, then run it like train_v2.py: uv run python v2_full_catalog.py --device cuda
 import torch
 
 import train_v2

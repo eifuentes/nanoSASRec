@@ -13,13 +13,13 @@ On top of v1-v3's model (Kang & McAuley 2018):
     - Reversed position embeddings: position 0 is the most recent item (v4, after Huang 2025)
     - Dropout on the attention weights, as most Transformer implementations do (v4)
     - A configurable feed-forward size and activation (v4)
-    - ReZero residual gates for stable depth (Bachlechner et al. 2020, v6)
+    - ReZero residual gates for stable depth (Bachlechner et al. UAI 2021, v6)
     - Relative position and time bias on the attention scores (Zhai et al. 2024, bias.py, v7)
 
 References:
     - Kang & McAuley, ICDM 2018 (arxiv: 1808.09781) - SASRec
     - Huang, 2025 (arxiv: 2504.09596) - positions counted back from the predicted item
-    - Bachlechner et al., 2020 (arxiv: 2003.04887) - ReZero
+    - Bachlechner et al., UAI 2021 (arxiv: 2003.04887) - ReZero
 """
 
 import math
@@ -153,7 +153,7 @@ class SelfAttention(nn.Module):
         # apply dropout to further regularize attention task
         attn_weights = self.attn_dropout(attn_weights)
 
-        # Given the attention weights, does a weighted combination of each positions "value" representation
+        # Given the attention weights, does a weighted combination of each position's "value" representation
         attn_output = torch.matmul(attn_weights, value)  # (batch_size, num_heads, seq_len, head_dim)
         # Recombine heads by reshaping, making data layout contiguous first then condensing head_dim back to embedding_dim
         attn_output = (
@@ -189,7 +189,7 @@ class AttentionBlock(nn.Module):
         # added back onto the residual stream x.
         #   "none":   x + F(LayerNorm(x)), the plain pre-LN block of v4 and v5.
         #   "rezero": x + alpha * F(LayerNorm(x)), one learned scalar per sublayer that starts at 0
-        #             (ReZero, Bachlechner et al. 2020), so every block starts as a pass-through.
+        #             (ReZero, Bachlechner et al. UAI 2021), so every block starts as a pass-through.
         # eSASRec's layer uses a third kind, a gate computed from the input, sigmoid(W x), which
         # this repo doesn't implement (CURRICULUM v6).
         self.residual_gate = residual_gate

@@ -195,13 +195,13 @@ class SelfAttention(nn.Module):
         # project query, key, value and calculate attention scores
         # each linear layer contains all weights for all heads for efficiency and later breaks them out via reshaping
 
-        # query linear layer transforms each position into "this is what I am looking for?"
+        # query linear layer transforms each position into "what am I looking for?"
         query = self.query_proj(x)  # (batch_size, seq_len, embedding_dim)
         query = query.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
         )  # (batch_size, num_heads, seq_len, head_dim)
 
-        # key linear layer transforms each position into "this is what I advertise about myself so queries can find me?"
+        # key linear layer transforms each position into "what do I offer that queries can match?"
         key = self.key_proj(x)  # (batch_size, seq_len, embedding_dim)
         key = key.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -209,7 +209,7 @@ class SelfAttention(nn.Module):
         # transpose key for future matrix multiply so dimensions line up with query tensor
         key = key.transpose(-2, -1)  # (batch_size, num_heads, head_dim, seq_len)
 
-        # value linear layer transforms each position into "this is the information I pass along when attended to?"
+        # value linear layer transforms each position into "what do I pass along when attended to?"
         value = self.value_proj(x)  # (batch_size, seq_len, embedding_dim)
         value = value.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -233,7 +233,7 @@ class SelfAttention(nn.Module):
         # it normalizes across the "key" dimension so each "query" position's attention weight sums to 1
         attn_weights = torch.softmax(attn_scores, dim=-1)  # (batch_size, num_heads, seq_len, seq_len)
 
-        # Given the attention weights, does a weighted combination of each positions "value" representation
+        # Given the attention weights, does a weighted combination of each position's "value" representation
         attn_output = torch.matmul(attn_weights, value)  # (batch_size, num_heads, seq_len, head_dim)
         # Recombine heads by reshaping, making data layout contiguous first then condensing head_dim back to embedding_dim
         attn_output = (
@@ -273,7 +273,6 @@ class AttentionBlock(nn.Module):
         self.dropout_ffn = nn.Dropout(p=dropout_rate)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # forward attention
         """x: (batch_size, seq_len, embedding_dim) -> the same shape."""
         y = self.norm_attn(x)
         y = self.attn(y)
@@ -379,7 +378,7 @@ def evaluate(
         seq_len = len(user_seq)
         if seq_len >= eval_max_len:
             # User sequences are temporally ordered from oldest to newest
-            # For these models its best practice to keep the most recent interactions
+            # For these models it's best practice to keep the most recent interactions
             start_idx = seq_len - eval_max_len
             user_seq = user_seq[start_idx:]
         else:
@@ -560,13 +559,13 @@ def main():
     for epoch in range(args.epochs):
         # enter train mode for model to update model params
         model.train()
-        # initialize epoch loss to log every iteration
+        # sum the loss over the epoch's batches, to log its average at the end
         epoch_loss = 0.0
         # initialize average batch positive probability to log every iteration
         avg_pos_prob = 0.0
         # iterate over batches per epoch and update model parameters given loss
         for batch_idx in range(batches_per_epoch):
-            # Zero out last loops gradient accumulations
+            # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
             # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation

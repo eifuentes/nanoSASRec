@@ -34,7 +34,7 @@ def test_script_trains_and_evaluates(script, small_data_dir, monkeypatch, capsys
 
 
 @pytest.mark.parametrize("split", ["train-test", "train"])
-@pytest.mark.parametrize("script", ["train_v6.py", "train_v9.py"])
+@pytest.mark.parametrize("script", ["train_v6.py", "train_v7.py", "train_v8.py", "train_v9.py", "train_v11.py"])
 def test_scripts_skip_what_the_split_leaves_out(
     script, split, tiny_data_dir_with_split, tmp_path, monkeypatch, capsys
 ):
@@ -49,6 +49,20 @@ def test_scripts_skip_what_the_split_leaves_out(
     assert len(re.findall(r"Avg loss: [\d.]+", out)) == 2  # both epochs trained
     assert not re.search(r"Avg loss: [\d.]+ .* HR@10", out)  # no validation
     assert ("Test metrics" in out) == (split == "train-test")
+
+
+@pytest.mark.parametrize("script", ["train_v6.py", "train_v7.py", "train_v8.py", "train_v9.py", "train_v11.py"])
+def test_a_final_fit_keeps_its_model_without_periodic_checkpoints(
+    script, tiny_data_dir_with_split, tmp_path, monkeypatch
+):
+    # with --split train the last epoch's weights are the model, so they are saved even with --checkpoint-every 0
+    argv = [script, "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir_with_split("train")), "--device", "cpu"]
+    argv += ["--dim", "16", "--blocks", "1", "--heads", "2", "--max-len", "8", "--batch-size", "4"]
+    argv += ["--num-negatives", "4", "--epochs", "2", "--checkpoint-every", "0"]
+    argv += ["--checkpoint-dir", str(tmp_path / "ckpt")]
+    monkeypatch.setattr(sys, "argv", argv)
+    runpy.run_path(str(REPO / script), run_name="__main__")
+    assert [p.name for p in (tmp_path / "ckpt").glob("*/*.pt")] == ["epoch_0002.pt"]
 
 
 @pytest.mark.parametrize("script", ["train_v1.py", "train_v2.py", "train_v3.py", "train_v4.py"])

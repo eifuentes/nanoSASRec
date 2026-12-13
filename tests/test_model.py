@@ -1,8 +1,13 @@
-"""Tests for the model pieces v4+ are built from: train_v4.py's own copy, and the shared sasrec/ package."""
+"""Tests for the model pieces v4+ are built from (train_v4.py's own copy, and the shared sasrec/ package),
+and for how v1-v3's model starts.
+"""
 
 import pytest
 import torch
 
+import train_v1
+import train_v2
+import train_v3
 import train_v4
 from sasrec.model import HSTU, SASRec
 from sasrec.model.sasrec import AttentionBlock
@@ -183,3 +188,31 @@ def test_v4_model_cannot_see_the_future(wiring):
     assert out.shape == (2, SEQ_LEN, 16)
     assert torch.allclose(out[:, :-1], out_changed[:, :-1], atol=1e-6)
     assert not torch.allclose(out[:, -1], out_changed[:, -1])
+
+
+@pytest.mark.parametrize("script", [train_v1, train_v2, train_v3], ids=lambda module: module.__name__)
+def test_v1_to_v3_start_from_the_sasrec_authors_init(script):
+    # Glorot uniform for both embedding tables and every linear layer, zero biases, a zero padding row
+    torch.manual_seed(0)
+    num_items, dim = 3_416, 50  # ML-1M at v1's size
+    model = script.SASRec(num_items, max_seq_len=200, dropout_rate=0.0, embedding_dim=dim).eval()
+    items = model.item_embedding_table.weight
+    # Glorot's bound for a (rows, columns) weight is sqrt(6 / (rows + columns))
+    bound = (6 / (num_items + 1 + dim)) ** 0.5
+    assert items.abs().max() <= bound  # uniform, so nothing lands outside the bound
+    assert abs(items[1:].std().item() - bound / 3**0.5) < 0.001  # a uniform's std is bound / sqrt(3): 0.024 here
+    assert torch.all(items[0] == 0)  # padding
+    for name, weight in model.named_parameters():
+        if name.endswith("proj.weight") or (".ffn." in name and name.endswith("weight")):
+            assert weight.abs().max() <= (6 / (2 * dim)) ** 0.5, name
+        if name.endswith("bias") and "norm" not in name:
+            assert torch.all(weight == 0), name
+
+    # the item embeddings are multiplied by sqrt(dim) going in, the position embeddings aren't
+    seen = []
+    model.dropout_embedding.register_forward_pre_hook(lambda module, args: seen.append(args[0]))
+    x = torch.randint(1, num_items + 1, (2, 199))
+    with torch.no_grad():
+        model(x)
+        expected = model.item_embedding_table(x) * dim**0.5 + model.position_embedding_table.weight
+    assert torch.allclose(seen[0], expected)

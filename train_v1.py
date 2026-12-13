@@ -120,6 +120,25 @@ def sample_batch(
     return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch
 
 
+def init_weights(module: nn.Module):
+    """Glorot uniform init for embeddings and linear layers, as in the SASRec authors' code.
+
+    Each weight is drawn uniformly from ±sqrt(6 / (rows + columns)) (Glorot & Bengio 2010), and
+    biases start at zero. The paper doesn't describe an init; this is what its released code
+    does, through TensorFlow's defaults. LayerNorm keeps PyTorch's default (weight 1, bias 0),
+    and the padding row stays zero.
+
+    Left alone, PyTorch would start both embedding tables at N(0, 1), about 40 times larger than
+    the item table is here on ML-1M (std 0.024). CURRICULUM v1 shows what that costs.
+    """
+    if isinstance(module, (nn.Embedding, nn.Linear)):
+        nn.init.xavier_uniform_(module.weight)
+    if isinstance(module, nn.Embedding) and module.padding_idx is not None:
+        module.weight.data[module.padding_idx].zero_()
+    if isinstance(module, nn.Linear) and module.bias is not None:
+        nn.init.zeros_(module.bias)
+
+
 class SelfAttention(nn.Module):
     """Multi-head causal self-attention.
 
@@ -288,12 +307,18 @@ class SASRec(nn.Module):
                 for _ in range(num_blocks)
             ]
         )
+        # Glorot uniform init, as in the SASRec authors' code (see init_weights)
+        self.apply(init_weights)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0 -> (batch_size, seq_len, embedding_dim)."""
         batch_size, seq_len = x.size()
         # convert item IDs to dense vectors
         item_embeddings = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
+        # scale them by sqrt(embedding_dim), as the SASRec authors' code does (after Vaswani et al. 2017).
+        # Glorot starts the item table small, and the scale puts the item embeddings at about twice the
+        # size of the position embeddings going in. Items are scored against the unscaled table.
+        item_embeddings = item_embeddings * math.sqrt(item_embeddings.size(-1))
         # convert item positions to dense vectors
         positions = torch.arange(seq_len, device=x.device)
         position_embeddings = self.position_embedding_table(positions)  # (seq_len, embedding_dim)

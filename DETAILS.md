@@ -40,7 +40,7 @@ This drift is noise of the same kind as changing the seed, and no larger. After 
 
 ## Why embedding tables start small
 
-Every version starts its embedding tables small. On ML-1M the item table's std is 0.024 in v1-v3 (the SASRec authors' init) and 0.14 in v4; on ML-20M it is 0.06 in v5-v7 and 0.02 in v8+. PyTorch's default for `nn.Embedding` is N(0, 1). Here is `train_v4.py` with its two tables started there instead (ML-1M, 200 epochs, seed 42, full-catalog evaluation, on a Modal A10, commit `45e097d`):
+Every version starts its embedding tables small. On ML-1M the item table's std is 0.024 in v1-v3 (the SASRec authors' init) and 0.14 in v4; on ML-20M it is 0.06 in v5-v7 and 0.02 in v8+. PyTorch's default for `nn.Embedding` is N(0, 1). Here is `train_v4.py` with its two tables started there instead (ML-1M, 200 epochs, seed 42, full-catalog evaluation, on a Modal A10; the first row is v4's run from CURRICULUM v4, and the other three ran at commit `45e097d`):
 
 | `train_v4.py` on ML-1M | The two tables start at | Their learning rate | First-epoch loss | Val HR@10 | Test HR@10 |
 |------------------------|-------------------------|---------------------|------------------|-----------|------------|

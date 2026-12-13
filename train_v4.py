@@ -200,12 +200,13 @@ def sample_batch(
 def init_weights(module: nn.Module, embedding_dim: int):
     """Normal init with std 1/sqrt(d), for embeddings and linear layers.
 
-    PyTorch draws embeddings from N(0, 1). The model scores an item by a dot product of the final
-    output (LayerNorm-ed, so about unit scale per feature) with the item's embedding, so with
-    N(0, 1) embeddings the scores start with a std of about sqrt(d), around 7 at d = 50. The
-    softmax over the target and its negatives then starts far from chance: v2's first-epoch loss
-    is 17.8, against 5.55 for uniform guessing. std 1/sqrt(d) starts the scores near unit scale.
-    LayerNorm weights start at 1 and biases at 0; the padding row stays zero.
+    One rule for every weight, where v1-v3 follow the SASRec authors' code (Glorot uniform, item
+    embeddings scaled by sqrt(d)). For a d x d linear layer the two give the same std. The
+    embedding tables start larger here, 0.14 against 0.024 for the items at d = 50 on ML-1M, and
+    nothing is scaled going in. On ML-1M the two score the same (CURRICULUM v4). Both are far
+    below PyTorch's default for an embedding table, N(0, 1), which trains much more slowly
+    (DETAILS.md, "Why embedding tables start small"). LayerNorm weights start at 1 and biases at
+    0; the padding row stays zero.
 
     The call is trunc_normal_, but nothing is cut: its default cutoffs, a=-2 and b=2, are absolute
     values, not multiples of std. At std 1/sqrt(50) = 0.14 they sit 14 std out, so this is a plain
@@ -464,7 +465,7 @@ class SASRec(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0 -> (batch_size, seq_len, embedding_dim)."""
         batch_size, seq_len = x.size()
-        # convert item IDs to dense vectors
+        # convert item IDs to dense vectors (v1-v3 scale them by sqrt(d) here; v4's init needs no scale)
         item_embeddings = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
         # convert item positions to dense vectors
         # NOTE: Reversed positional indexing: index 0 is the most recent position, the one that

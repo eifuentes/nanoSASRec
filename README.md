@@ -25,7 +25,7 @@ uv run python train_v1.py --epochs 200 --eval-every 20 --device mps  # or cpu, c
 # v5 onward train on MovieLens 20M: uv run python data.py --dataset ml-20m
 ```
 
-Train v1 on MovieLens 1M in about 10 minutes on a MacBook GPU (`mps`). The [Versions](#versions) table below shows how the curriculum progresses, and [CURRICULUM.md](CURRICULUM.md) walks through every version: the command, the numbers, and what works, what doesn't, and why. The 8-block ML-20M versions take about 5 to 10 hours for 100 epochs on one A10 GPU.
+Train v1 on MovieLens 1M in about 9 minutes on a MacBook GPU (`mps`). The [Versions](#versions) table below shows how the curriculum progresses, and [CURRICULUM.md](CURRICULUM.md) walks through every version: the command, the numbers, and what works, what doesn't, and why. The 8-block ML-20M versions take about 5 to 10 hours for 100 epochs on one A10 GPU.
 
 Needs Python 3.12+ and PyTorch 2.7+. No frameworks, no config systems, no custom CUDA kernels.
 
@@ -46,10 +46,10 @@ A hand-picked test user, scored by v4 on ML-1M. The model never trains on the gr
 
 | Version | What changes | Dataset | Key finding |
 |------|-------------|---------|-------------|
-| `train_v1.py` | Vanilla SASRec + BCE loss | ML-1M | BCE overconfidence problem |
-| `train_v2.py` | Sampled softmax loss | ML-1M | Competition between candidates fixes ranking |
-| `train_v3.py` | gBCE loss + calibration | ML-1M | Calibration needs 2x the epochs; sampled softmax still ranks better |
-| `train_v4.py` | Init, reversed positions, dropout, full-catalog eval, block-wiring flags | ML-1M | Implementation details add about 7 points of HR@10 over v2 (0.24 to 0.32 on validation) |
+| `train_v1.py` | Vanilla SASRec + BCE loss | ML-1M | Reproduces the paper (HR@10 0.82 against 100 sampled items); PyTorch's default init would cost more than 8 points |
+| `train_v2.py` | Sampled softmax loss, 256 negatives | ML-1M | 6 points of HR@10 over v1 against the full catalog (0.26 to 0.32 on validation), and only 1 on the sampled metric |
+| `train_v3.py` | gBCE loss + calibration | ML-1M | With the same 256 negatives, BCE, gBCE and sampled softmax land within a point of each other against the full catalog |
+| `train_v4.py` | Init, reversed positions, dropout, full-catalog eval, block-wiring flags | ML-1M | Full-catalog evaluation; the refinements leave accuracy where v2 has it (0.32) |
 | `train_v5.sh` | Depth and block-wiring ablation (2/4/8/16 blocks) | ML-20M | Depth helps with pre-LN blocks; the original code's wiring fails to train from 8 blocks |
 | `train_v6.py` | Gated residuals (ReZero) | ML-20M | 8 blocks with ReZero match 16 blocks without it |
 | `train_v7.py` | Relative position + time bias, from HSTU | ML-20M | Adds 4.1 points of HR@10 to SASRec, nearly all from time (with MovieLens caveats, see Benchmarks) |
@@ -77,7 +77,7 @@ That last choice looks harmless and isn't. ML-20M's file lists ratings saved in 
 
 `data.py --dataset <name>` writes the split to `data/<name>/split.json`: for each user, the training sequence, the validation item and the test item, with timestamps, plus a map from item index back to the MovieLens movie ID. Every training script reads it, so all versions train and evaluate on the same split. A `metadata.json` next to it records the source file, its MD5 and the protocol. `data.py` checks each download against the MD5 GroupLens publishes, and both datasets' counts against the published numbers.
 
-Each history is split leave-one-out: the last item is the test target, the one before it the validation target, and the rest is training data ([diagram](CURRICULUM.md#reading-the-metrics)). On your own data (first add a loader to `data.py`'s `DATASETS`, and the dataset's name to the training script's `DATASETS`), `data.py --split` can hold out less: `train-test` (no validation) or `train` (everything trains, for a final fit before deploying). v6+ skip whatever evaluation the split leaves out, and v1-v4 need the default, `train-valid-test`, which every result here uses. From v4 onward, validation and test rank the ground truth against the full item catalog, leaving out items already in the user's history. From v7 onward, the model also reads the time it predicts at (`now_ts`). A live system would pass the time of the request; MovieLens has none, so evaluation passes the held-out item's own timestamp ([what that is worth](CURRICULUM.md#v7-relative-position--time-bias)). v1-v3 keep sampled evaluation (the ground truth against 100 random items), because they teach loss functions.
+Each history is split leave-one-out: the last item is the test target, the one before it the validation target, and the rest is training data ([diagram](CURRICULUM.md#reading-the-metrics)). On your own data (first add a loader to `data.py`'s `DATASETS`, and the dataset's name to the training script's `DATASETS`), `data.py --split` can hold out less: `train-test` (no validation) or `train` (everything trains, for a final fit before deploying). v6+ skip whatever evaluation the split leaves out, and v1-v4 need the default, `train-valid-test`, which every result here uses. From v4 onward, validation and test rank the ground truth against the full item catalog, leaving out items already in the user's history. From v7 onward, the model also reads the time it predicts at (`now_ts`). A live system would pass the time of the request; MovieLens has none, so evaluation passes the held-out item's own timestamp ([what that is worth](CURRICULUM.md#v7-relative-position--time-bias)). v1-v3 keep sampled evaluation (the ground truth against 100 random items), the SASRec paper's protocol; [CURRICULUM v4](CURRICULUM.md#v4-implementation-refinements) also scores their models against the full catalog.
 
 ## Benchmarks
 

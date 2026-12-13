@@ -9,6 +9,7 @@ Be sure to specify the device you want to run on using the --device argument.
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
+    - Glorot & Bengio, AISTATS 2010 (PMLR 9:249-256) - Glorot uniform init, which the SASRec authors' code starts from
     - Jean et al., ACL-IJCNLP 2015 (arxiv: 1412.2007) - Sampled Softmax for NLP
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - SSM applied to SASRec
 """
@@ -620,11 +621,10 @@ def main():
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
             # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
             # about 88 (inf / inf gives NaN), and a probability below about 1e-45 rounds to 0, whose
-            # log is -inf. With PyTorch's default N(0, 1) embeddings the scores are largest at the
-            # start of training (std about sqrt(dim)), so this is safe at the default --dim 50 but
-            # gives an infinite loss on the first step from about --dim 224 (v5's 256 included).
-            # Multiplying by the padding mask below doesn't hide it: NaN * 0 and inf * 0 are both
-            # NaN. v7+ use the stable logsumexp form (sasrec/loss.py).
+            # log is -inf. The init keeps the first scores small, so this won't happen early in
+            # training, but it could later as the model becomes more confident. Multiplying by the
+            # padding mask below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the
+            # stable logsumexp form (sasrec/loss.py).
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(

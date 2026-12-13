@@ -4,12 +4,12 @@ train_v3.py - SASRec + Generalized Binary Cross-Entropy (gBCE)
 Single-file implementation of Self-Attentive Sequential Recommendation (SASRec)
 with gBCE loss to correct overconfidence from negative undersampling.
 
-Run using the command: `uv run python train_v3.py --epochs 400 --eval-every 20`
-(gBCE learns more slowly than sampled softmax, so v3 trains twice as long as v1, v2 and v4.)
+Run using the command: `uv run python train_v3.py --epochs 200 --eval-every 20`
 Be sure to specify the device you want to run on using the --device argument.
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
+    - Glorot & Bengio, AISTATS 2010 (PMLR 9:249-256) - Glorot uniform init, which the SASRec authors' code starts from
     - Petrov & Macdonald, RecSys 2023 Best Full Paper (arxiv: 2308.07192) - gBCE loss
     - Petrov & Macdonald, ACM TORS 2025 (doi: 10.1145/3699521) - journal version, adds a calibration analysis
 """
@@ -534,7 +534,7 @@ def main():
     parser.add_argument("--blocks", type=int, default=2, help="Number of attention blocks")
     parser.add_argument("--heads", type=int, default=1, help="Number of attention heads")
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
-    parser.add_argument("--epochs", type=int, default=400, help="Number of epochs for training")
+    parser.add_argument("--epochs", type=int, default=200, help="Number of epochs for training")
     parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
     parser.add_argument("--t", type=float, default=0.75, help="gBCE calibration parameter (0 <= t <= 1)")
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")

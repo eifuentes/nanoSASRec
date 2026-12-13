@@ -9,7 +9,7 @@ pre-LayerNorm Transformer blocks:
     x = x + Dropout(FFN(LayerNorm(x)))               a two-layer network applied per position
 
 On top of v1-v3's model (Kang & McAuley 2018):
-    - Weight init: normal with std 1/sqrt(d), so the first item scores start near unit scale (v4)
+    - Weight init: one normal with std 1/sqrt(d) for every weight, and no scale on the item embeddings (v4)
     - Reversed position embeddings: position 0 is the most recent item (v4, after Huang 2025)
     - Dropout on the attention weights, as most Transformer implementations do (v4)
     - A configurable feed-forward size and activation (v4)
@@ -34,11 +34,12 @@ from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, ti
 def init_weights(module: nn.Module, embedding_dim: int):
     """Normal init with std 1/sqrt(d), for embeddings and linear layers.
 
-    PyTorch draws embeddings from N(0, 1). The model scores an item by a dot product of the final
-    output (LayerNorm-ed, so about unit scale per feature) with the item's embedding, so with
-    N(0, 1) embeddings the scores start with a std of about sqrt(d). The softmax over the target
-    and its negatives then starts far from chance (CURRICULUM v4). std 1/sqrt(d) starts the scores
-    near unit scale. LayerNorm weights start at 1 and biases at 0; the padding row stays zero.
+    One rule for every weight, where v1-v3 follow the SASRec authors' code (Glorot uniform, item
+    embeddings scaled by sqrt(d)). For a d x d linear layer the two give the same std; the
+    embedding tables start larger here, and nothing is scaled going in. On ML-1M the two score
+    the same (CURRICULUM v4). Both are far below PyTorch's default for an embedding table,
+    N(0, 1), which trains much more slowly (DETAILS.md, "Why embedding tables start small").
+    LayerNorm weights start at 1 and biases at 0; the padding row stays zero.
 
     The call is trunc_normal_, but nothing is cut: its default cutoffs, a=-2 and b=2, are absolute
     values, not multiples of std. At std 1/sqrt(50) = 0.14 they sit 14 std out, so this is a plain

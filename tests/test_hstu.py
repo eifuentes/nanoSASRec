@@ -81,7 +81,7 @@ def test_padding_changes_nothing():
 
 @pytest.mark.parametrize("init, scale", [("hstu", 16.0), ("sasrec", 1.0)])
 def test_hstu_scales_item_embeddings_by_sqrt_dim(init, scale):
-    # HSTU's init multiplies the item embeddings by sqrt(dim) = 16 before the first layer; SASRec's doesn't
+    # HSTU's init multiplies the item embeddings by sqrt(dim) = 16 before the first layer; v4-v7's ("sasrec") doesn't
     # no position embeddings, so the first layer reads the items alone
     model = HSTU(NUM_ITEMS, 9, 0.0, 256, num_blocks=1, num_heads=8, init=init, abs_pos_emb=False).eval()
     seen = []

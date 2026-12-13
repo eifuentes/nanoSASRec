@@ -2,7 +2,7 @@
 
 A walkthrough of v1 to v10, plus an appendix on Dense All Action (v11), an earlier experiment kept for context. Each version builds on the one before and has a **Run** command that reproduces it and a **Takeaway**: what changed, the results, and what we learned. v1-v3 also show the full training output. v1-v4 train on MovieLens 1M and run on a laptop; v5-v10 train on MovieLens 20M on one GPU. Set `--device` to `cpu`, `mps` or `cuda` for your hardware.
 
-Results name the commit they ran at. The ones from before v0.4.0 (`9bb88c6`, `227780d`, `eae5178` and a few more) are commits of the pull request that became v0.4.0; `git fetch origin pull/44/head` makes them available.
+Results name the commit they ran at. The ones from before v0.4.0 (`9bb88c6`, `227780d`, `eae5178` and a few more) are commits of the pull request that became v0.4.0; `git fetch origin pull/44/head` makes them available. `45e097d`, where v1-v3 got their init, belongs to the pull request that became v1.0.0 (`git fetch origin pull/52/head`); v1-v3 train the same way in v1.0.0 itself.
 
 ## Terms
 
@@ -27,11 +27,11 @@ Results name the commit they ran at. The ones from before v0.4.0 (`9bb88c6`, `22
 Here are known differences from the original SASRec implementation.
 
 - **Pre-LN block wiring**, `x + sublayer(LayerNorm(x))`. This is the formula in the SASRec paper (Section III-C), but the authors' released code wires it differently, and the difference decides whether depth works (v4 and v5). With pre-LN the gradients are well-behaved from the start of training (Xiong et al. ICML 2020), and it is what HSTU and PinnerFormer use.
-- **Weight initialization** (v4-v7) uses a normal with `std=1/sqrt(d)` instead of the original's Xavier uniform. v8+ use HSTU's (std 0.02, item embeddings scaled by sqrt(d)).
+- **Weight initialization.** v1-v3 start the way the authors' code does: Glorot (Xavier) uniform for every weight, with the item embeddings multiplied by sqrt(d) going in. The paper doesn't describe an initialization, and leaving the weights at PyTorch's defaults costs v1 more than 8 points of HR@10 (v1). v4-v7 draw every weight from a normal with `std=1/sqrt(d)` and drop the scale. That is the same std for the attention and feed-forward weights, and larger embedding tables. On ML-1M it scores the same (v4); we haven't compared the two on ML-20M. v8+ use HSTU's (std 0.02, item embeddings scaled by sqrt(d)).
 - **Reversed positional embeddings.** The original counts positions forward; v4-v7 count backward from the prediction position, after Huang (2025, arxiv: 2504.09596), who argues positions should count back from the item being predicted. Because every sequence is left-padded to the same length, those two orders are the same table with its rows relabeled (v4). v8+ count forward from each user's oldest item, as HSTU does, which is a different numbering for every user with fewer than 199 items.
 - **Padding.** v1-v7 mask only later positions in attention, so the padding slots before a short history stay visible as keys (they hold a position embedding and no item); the authors' code zeroes them. v8+ mask them, as HSTU does.
 
-These are intentional choices, not bugs. v1-v3 keep PyTorch's default initialization and forward positions; v4-v7 apply both, and v4 explains why.
+These are intentional choices, not bugs. v1-v3 keep the original's initialization and forward positions; v4-v7 change both, and v4 shows what each change does.
 
 ## Reading the Metrics
 
@@ -46,7 +46,7 @@ v2, v4 and v6 write sampled softmax as explicit `exp/sum/log`, which mirrors the
 | 2.0 | 14% | Learning real patterns |
 | 1.0 | 37% | Strong preferences |
 
-**Avg loss (BCE, v1/v3):** Instead of picking from a set, the model answers a yes/no question for each item independently: "is this the next item?" A coin flip gives 50/50 on each question, a loss of -log(0.5) ≈ 0.69. v1 adds the positive's and the negative's loss, so its chance level is 2 x 0.69 ≈ 1.39. Anything below that means the model is doing better than chance. Not directly comparable to SSM loss values since they measure different things. v1-v3's first-epoch losses sit far above chance (v2 starts at 17.8), because PyTorch's default init makes the first scores huge; v4's init fixes this. v3 averages the loss over the positive and its 256 negatives, so its chance level is about 0.69 and its values end much smaller (around 0.006).
+**Avg loss (BCE, v1/v3):** Instead of picking from a set, the model answers a yes/no question for each item independently: "is this the next item?" A coin flip gives 50/50 on each question, a loss of -log(0.5) ≈ 0.69. v1 adds the positive's and the negative's loss, so its chance level is 2 x 0.69 ≈ 1.39. Anything below that means the model is doing better than chance. Not directly comparable to SSM loss values since they measure different things. v3 averages the loss over the positive and its 256 negatives, so its chance level is about 0.69 and its values end much smaller (around 0.006).
 
 **How each user's history is split.** Leave-one-out, by time. For a user who watched A, B, C, D, E and F in that order:
 
@@ -64,7 +64,7 @@ In training, each position predicts the next item. E is never a training target,
 
 **Validation metrics (during training):** HR@10 and NDCG@10 on the second-to-last item of each user. v1-v3 rank it against 100 sampled negatives, which is fast but inflates the numbers: ranking 1 item out of 101 is much easier than 1 out of 26,744, and sampled metrics can even change which of two models looks better (Krichene & Rendle, KDD 2020). v4+ validate on the full catalog, the same way as test. On ML-20M, validation HR@10 runs 3.3 to 3.8 points above test, probably because the test item is one step further from the training data. The gap is steady across versions, so validation is a trustworthy signal for picking models and checkpoints.
 
-**Test metrics (final benchmark):** HR@10 and NDCG@10 on the last item of each user, given everything before it, measured against the full item catalog. The model ranks the ground truth against every item in the dataset, except items already in the user's history: 3,416 items for ML-1M and 26,744 for ML-20M. This is the number you compare against published papers. v1-v3 report sampled eval only, because they teach loss functions; v4+ report full-catalog test metrics.
+**Test metrics (final benchmark):** HR@10 and NDCG@10 on the last item of each user, given everything before it, measured against the full item catalog. The model ranks the ground truth against every item in the dataset, except items already in the user's history: 3,416 items for ML-1M and 26,744 for ML-20M. This is the number you compare against published papers. v1-v3 report sampled eval, the SASRec paper's protocol, so v1 can be checked against the paper; v4 scores their models against the full catalog too, and v4+ report full-catalog metrics only.
 
 **HR@10 (Hit Rate):** Did the ground truth item land in the top 10? Yes = 1, no = 0, averaged across all users.
 
@@ -96,47 +96,51 @@ Number Items: 3,416
 Dataset Lengths: 6040 6040 6040
 Model parameters: 211,500
 Estimate batches per epoch: 47
-[05:18:09] [Epoch 1/200] Avg loss: 5.1204 | Avg P(pos): 0.5452
-[05:18:14] [Epoch 2/200] Avg loss: 3.5803 | Avg P(pos): 0.6073
-[05:18:19] [Epoch 3/200] Avg loss: 2.6005 | Avg P(pos): 0.6300
-[05:18:24] [Epoch 4/200] Avg loss: 1.9927 | Avg P(pos): 0.6468
-[05:18:29] [Epoch 5/200] Avg loss: 1.6545 | Avg P(pos): 0.6535
+[15:47:19] [Epoch 1/200] Avg loss: 1.1605 | Avg P(pos): 0.5904
+[15:47:21] [Epoch 2/200] Avg loss: 0.9943 | Avg P(pos): 0.6717
+[15:47:23] [Epoch 3/200] Avg loss: 0.9632 | Avg P(pos): 0.6795
+[15:47:25] [Epoch 4/200] Avg loss: 0.9051 | Avg P(pos): 0.7075
+[15:47:27] [Epoch 5/200] Avg loss: 0.8501 | Avg P(pos): 0.7292
 ...
-[05:19:56] [Epoch 20/200] Avg loss: 1.0374 | Avg P(pos): 0.6652 | HR@10: 0.4315 NDCG@10: 0.2384
-[05:21:27] [Epoch 40/200] Avg loss: 0.9867 | Avg P(pos): 0.6679 | HR@10: 0.4389 NDCG@10: 0.2436
-[05:22:48] [Epoch 60/200] Avg loss: 0.9018 | Avg P(pos): 0.7079 | HR@10: 0.5238 NDCG@10: 0.2928
-[05:24:01] [Epoch 80/200] Avg loss: 0.8257 | Avg P(pos): 0.7362 | HR@10: 0.5886 NDCG@10: 0.3362
-[05:25:10] [Epoch 100/200] Avg loss: 0.7659 | Avg P(pos): 0.7585 | HR@10: 0.6459 NDCG@10: 0.3777
-[05:26:14] [Epoch 120/200] Avg loss: 0.7075 | Avg P(pos): 0.7795 | HR@10: 0.6939 NDCG@10: 0.4146
-[05:27:15] [Epoch 140/200] Avg loss: 0.6725 | Avg P(pos): 0.7910 | HR@10: 0.7162 NDCG@10: 0.4379
-[05:28:15] [Epoch 160/200] Avg loss: 0.6466 | Avg P(pos): 0.7995 | HR@10: 0.7368 NDCG@10: 0.4596
-[05:29:13] [Epoch 180/200] Avg loss: 0.6134 | Avg P(pos): 0.8106 | HR@10: 0.7493 NDCG@10: 0.4753
-[05:30:09] [Epoch 200/200] Avg loss: 0.5885 | Avg P(pos): 0.8190 | HR@10: 0.7641 NDCG@10: 0.4975
-[05:30:18] [Epochs 200] Test metrics: HR@10: 0.7348 NDCG@10: 0.4761
+[15:48:08] [Epoch 20/200] Avg loss: 0.5852 | Avg P(pos): 0.8182 | HR@10: 0.7778 NDCG@10: 0.5079
+[15:48:59] [Epoch 40/200] Avg loss: 0.5014 | Avg P(pos): 0.8466 | HR@10: 0.8207 NDCG@10: 0.5697
+[15:49:50] [Epoch 60/200] Avg loss: 0.4774 | Avg P(pos): 0.8549 | HR@10: 0.8300 NDCG@10: 0.5868
+[15:50:40] [Epoch 80/200] Avg loss: 0.4566 | Avg P(pos): 0.8618 | HR@10: 0.8349 NDCG@10: 0.6010
+[15:51:30] [Epoch 100/200] Avg loss: 0.4494 | Avg P(pos): 0.8642 | HR@10: 0.8361 NDCG@10: 0.6089
+[15:52:20] [Epoch 120/200] Avg loss: 0.4341 | Avg P(pos): 0.8690 | HR@10: 0.8427 NDCG@10: 0.6113
+[15:53:10] [Epoch 140/200] Avg loss: 0.4323 | Avg P(pos): 0.8699 | HR@10: 0.8422 NDCG@10: 0.6167
+[15:53:59] [Epoch 160/200] Avg loss: 0.4337 | Avg P(pos): 0.8691 | HR@10: 0.8399 NDCG@10: 0.6077
+[15:54:49] [Epoch 180/200] Avg loss: 0.4238 | Avg P(pos): 0.8724 | HR@10: 0.8444 NDCG@10: 0.6141
+[15:55:38] [Epoch 200/200] Avg loss: 0.4184 | Avg P(pos): 0.8742 | HR@10: 0.8432 NDCG@10: 0.6133
+[15:55:47] [Epochs 200] Test metrics: HR@10: 0.8220 NDCG@10: 0.5910
 
   Prediction demo (user 1):
     Recent history:  Bug's Life, A (1998), Antz (1998), Hunchback of Notre Dame, The (1996), Hercules (1997), Mulan (1998)
     Ground truth:    Pocahontas (1995)
     Model top-10:
-       1. Babe (1995)
-       2. South Park: Bigger, Longer and Uncut (1999)
-       3. Groundhog Day (1993)
-       4. American Beauty (1999)
-       5. Willy Wonka and the Chocolate Factory (1971)
-       6. Muppet Movie, The (1979)
-       7. Little Mermaid, The (1989)
-       8. Lady and the Tramp (1955)
-       9. Lion King, The (1994)
-      10. Chicken Run (2000)
+       1. Lion King, The (1994)
+       2. Fantasia (1940)
+       3. Little Mermaid, The (1989)
+       4. Alice in Wonderland (1951)
+       5. Babe (1995)
+       6. Jungle Book, The (1967)
+       7. Charlotte's Web (1973)
+       8. Swan Princess, The (1994)
+       9. Fantasia 2000 (1999)
+      10. Anastasia (1997)
 ```
 
 ### Takeaway
 
 **What we built.** A causal Transformer decoder (SASRec) trained with binary cross-entropy loss and 1 negative per positive, evaluated with leave-one-out ranking against 100 random negatives. Each position attends to the items before it and predicts the next one, so a sequence gives one training signal per position, not one per user.
 
-**What the metrics mean.** Validation HR@10 = 0.76 means that for 76% of users, the model ranked the actual next item in the top 10 of 101 candidates. NDCG@10 = 0.50 means that when it did, the item tended to land around position 2, not position 10.
+**It reproduces the paper.** v1 uses the paper's settings for ML-1M (embedding size 50, 2 blocks, 1 head, dropout 0.2, Adam at learning rate 0.001, batches of 128) and its evaluation, and comes within a point of its numbers: test HR@10 0.8220 and NDCG@10 0.5910 in the run above (0.8162 and 0.5909 on a Modal A10), against 0.8245 and 0.5905 in the paper (Table III).
 
-**What's wrong: overconfidence.** BCE treats each item as its own yes/no question, "is this the next item?", and with one negative it only has to tell the true item apart from one random item. That is an easy question, so the model learns to say yes freely. Avg P(pos), averaged over real targets, ends at 0.82: on average the model is 82% sure the true item is next, even though it is one of 3,416 candidates, where a guess would be right about 0.03% of the time (1 in 3,416). Nothing in the loss makes candidates compete with each other, so the model can score many items about as high as the true one. That competition is what v2 adds.
+**What the metrics mean.** Validation HR@10 = 0.84 means that for 84% of users, the model ranked the actual next item in the top 10 of 101 candidates. NDCG@10 = 0.61 means that when it did, the item tended to land in the first two or three positions, not at position 10.
+
+**The starting weights matter more than they look.** `init_weights` starts the model the way the authors' code does: Glorot uniform for every weight (Glorot & Bengio 2010), zero biases, and item embeddings multiplied by sqrt(d) going in. The paper doesn't mention any of this, and the model trains without it. But PyTorch's default for an embedding table is N(0, 1), about 40 times larger than the item table here (std 0.024). With PyTorch's defaults the same model ends more than 8 points lower, at test HR@10 0.7338 and NDCG@10 0.4735 (`train_v1.py` at the tag `v1.0.0-rc.3`, which set no init). It also sits at a validation HR@10 of 0.43 to 0.44 for its first 40 epochs, about what ranking by popularity scores (0.43 in the paper's Table III), before it starts using the sequence. The likely cause is the optimizer, not the model: Adam moves a weight by at most about the learning rate per step, so a table that starts 40 times larger takes 40 times as long to change by the same proportion ([DETAILS](DETAILS.md#why-embedding-tables-start-small) tests this on v4).
+
+**What's wrong: overconfidence.** BCE treats each item as its own yes/no question, "is this the next item?", and with one negative it only has to tell the true item apart from one random item. That is an easy question, so the model learns to say yes freely. Avg P(pos), averaged over real targets, ends at 0.87: on average the model is 87% sure the true item is next, even though it is one of 3,416 candidates, where a guess would be right about 0.03% of the time (1 in 3,416). With so little to tell apart, the model can score many items about as high as the true one. v2 puts the true item up against 256 negatives at once.
 
 ## v2: Sampled Softmax Loss
 
@@ -152,59 +156,59 @@ Number Items: 3,416
 Dataset Lengths: 6040 6040 6040
 Model parameters: 211,500
 Estimate batches per epoch: 47
-[05:30:21] [Epoch 1/200] Avg loss: 17.8311 (~0.0% correct)
-[05:30:23] [Epoch 2/200] Avg loss: 11.9883 (~0.0% correct)
-[05:30:24] [Epoch 3/200] Avg loss: 9.0960 (~0.0% correct)
-[05:30:26] [Epoch 4/200] Avg loss: 7.4636 (~0.1% correct)
-[05:30:27] [Epoch 5/200] Avg loss: 6.5637 (~0.1% correct)
+[15:55:50] [Epoch 1/200] Avg loss: 5.0355 (~0.7% correct)
+[15:55:52] [Epoch 2/200] Avg loss: 4.6476 (~1.0% correct)
+[15:55:53] [Epoch 3/200] Avg loss: 4.5188 (~1.1% correct)
+[15:55:55] [Epoch 4/200] Avg loss: 4.2857 (~1.4% correct)
+[15:55:56] [Epoch 5/200] Avg loss: 4.1218 (~1.6% correct)
 ...
-[05:30:57] [Epoch 20/200] Avg loss: 4.7700 (~0.8% correct) | HR@10: 0.4344 NDCG@10: 0.2396
-[05:31:35] [Epoch 40/200] Avg loss: 4.5801 (~1.0% correct) | HR@10: 0.4641 NDCG@10: 0.2547
-[05:32:13] [Epoch 60/200] Avg loss: 4.1059 (~1.6% correct) | HR@10: 0.6162 NDCG@10: 0.3663
-[05:32:51] [Epoch 80/200] Avg loss: 3.8167 (~2.2% correct) | HR@10: 0.6757 NDCG@10: 0.4225
-[05:33:29] [Epoch 100/200] Avg loss: 3.5781 (~2.8% correct) | HR@10: 0.7194 NDCG@10: 0.4709
-[05:34:08] [Epoch 120/200] Avg loss: 3.3855 (~3.4% correct) | HR@10: 0.7392 NDCG@10: 0.5017
-[05:34:46] [Epoch 140/200] Avg loss: 3.2820 (~3.8% correct) | HR@10: 0.7627 NDCG@10: 0.5235
-[05:35:24] [Epoch 160/200] Avg loss: 3.1922 (~4.1% correct) | HR@10: 0.7712 NDCG@10: 0.5407
-[05:36:02] [Epoch 180/200] Avg loss: 3.1098 (~4.5% correct) | HR@10: 0.7861 NDCG@10: 0.5605
-[05:36:41] [Epoch 200/200] Avg loss: 3.0742 (~4.6% correct) | HR@10: 0.7978 NDCG@10: 0.5665
-[05:36:49] [Epochs 200] Test metrics: HR@10: 0.7656 NDCG@10: 0.5447
+[15:56:27] [Epoch 20/200] Avg loss: 3.0895 (~4.6% correct) | HR@10: 0.8000 NDCG@10: 0.5684
+[15:57:05] [Epoch 40/200] Avg loss: 2.8417 (~5.8% correct) | HR@10: 0.8278 NDCG@10: 0.6148
+[15:57:44] [Epoch 60/200] Avg loss: 2.7437 (~6.4% correct) | HR@10: 0.8394 NDCG@10: 0.6216
+[15:58:22] [Epoch 80/200] Avg loss: 2.6985 (~6.7% correct) | HR@10: 0.8437 NDCG@10: 0.6298
+[15:59:01] [Epoch 100/200] Avg loss: 2.6711 (~6.9% correct) | HR@10: 0.8422 NDCG@10: 0.6303
+[15:59:39] [Epoch 120/200] Avg loss: 2.6216 (~7.3% correct) | HR@10: 0.8465 NDCG@10: 0.6366
+[16:00:18] [Epoch 140/200] Avg loss: 2.6276 (~7.2% correct) | HR@10: 0.8517 NDCG@10: 0.6413
+[16:00:56] [Epoch 160/200] Avg loss: 2.6266 (~7.2% correct) | HR@10: 0.8512 NDCG@10: 0.6407
+[16:01:35] [Epoch 180/200] Avg loss: 2.5986 (~7.4% correct) | HR@10: 0.8490 NDCG@10: 0.6431
+[16:02:14] [Epoch 200/200] Avg loss: 2.6111 (~7.3% correct) | HR@10: 0.8515 NDCG@10: 0.6426
+[16:02:23] [Epochs 200] Test metrics: HR@10: 0.8228 NDCG@10: 0.6219
 
   Prediction demo (user 1):
     Recent history:  Bug's Life, A (1998), Antz (1998), Hunchback of Notre Dame, The (1996), Hercules (1997), Mulan (1998)
     Ground truth:    Pocahontas (1995)
     Model top-10:
        1. Lion King, The (1994)
-       2. Little Mermaid, The (1989)
-       3. Lady and the Tramp (1955)
-       4. Jungle Book, The (1967)
-       5. Peter Pan (1953)
-       6. Anastasia (1997)
-       7. Rescuers Down Under, The (1990)
-       8. Alice in Wonderland (1951)
-       9. Sleeping Beauty (1959)
-      10. Charlotte's Web (1973)
+       2. Anastasia (1997)
+       3. Prince of Egypt, The (1998)
+       4. Iron Giant, The (1999)
+       5. Babe (1995)
+       6. Little Mermaid, The (1989)
+       7. Balto (1995)
+       8. Pocahontas (1995) <- hit
+       9. Rescuers Down Under, The (1990)
+      10. Swan Princess, The (1994)
 ```
 
 ### Takeaway
 
-**What we changed.** Only the loss function. The model is identical to v1: same SelfAttention, same AttentionBlock, same SASRec, except that v1's `predict()` helper is gone, because scoring now happens in the training loop. The changes that matter are in three places: `sample_batch` returns negatives shared by all of a user's positions, shape (batch, num_negs), instead of one per position, shape (batch, seq_len), and draws them with NumPy, with replacement; scoring uses a matmul to score every position against every negative; and BCE is replaced with sampled softmax.
+**What we changed.** The loss, and with it the negatives: each positive now faces 256 of them, where v1 has one. The model is identical to v1: same SelfAttention, same AttentionBlock, same SASRec, except that v1's `predict()` helper is gone, because scoring now happens in the training loop. The changes that matter are in three places: `sample_batch` returns negatives shared by all of a user's positions, shape (batch, num_negs), instead of one per position, shape (batch, seq_len), and draws them with NumPy, with replacement; scoring uses a matmul to score every position against every negative; and BCE is replaced with sampled softmax.
 
 **What sampled softmax does differently.** Instead of a separate yes/no question for each candidate (BCE), sampled softmax asks "which of these 257 items is the correct next one?" The positive competes directly against 256 negatives in one softmax. The probabilities must sum to 1, so the model can't say yes to everything: pushing one item up pushes the others down.
 
-**Why the loss doesn't go to zero.** v2's loss dropped from 17.8 to 3.07 and was still falling slowly. That is expected. A model that spreads probability evenly over the 257 candidates has loss -log(1/257) ≈ 5.55, so 3.07 is well below chance. It can't reach zero, because picking the one true item out of 257 is genuinely uncertain. v1's BCE has no such floor and kept heading toward zero.
+**Why the loss doesn't go to zero.** v2's loss dropped from 5.04 to 2.61 and was nearly flat by the end. That is expected. A model that spreads probability evenly over the 257 candidates has loss -log(1/257) ≈ 5.55, so 2.61 is well below chance. It can't reach zero, because picking the one true item out of 257 is genuinely uncertain.
 
-**Why NDCG improved more than HR.** v1 already put the ground truth in the top 10 of its 101 candidates for 76% of users; its weakness was where in the top 10. v2's candidates compete for probability, which pushes the ground truth toward ranks 1-3, and that is what NDCG rewards: validation NDCG@10 gains 0.069 against 0.034 for HR@10.
+**What improved: where the right item lands.** v1 already puts the ground truth in the top 10 of its 101 candidates for 84% of users, and v2 barely moves that: HR@10 is 0.85 on validation and the same 0.82 on test. What moves is where in the top 10 the item lands. NDCG@10 gains 3 points, on validation and on test. Ranking against 100 random items hides most of the change, though: against the whole catalog, v2 is 6 points of HR@10 ahead of v1 (v4).
 
-**Why shared negatives work.** Each user's 256 negatives are reused across all 199 positions in their sequence. An unseen item is unseen at every position, so there's no reason to sample different negatives per position. v2 trains no slower than v1 (about 7 minutes against 8 to 12 on a MacBook GPU) while scoring 256x more candidates.
+**Why shared negatives work.** Each user's 256 negatives are reused across all 199 positions in their sequence. An unseen item is unseen at every position, so there's no reason to sample different negatives per position. v2 trains no slower than v1 (about 7 minutes against 9 on a MacBook GPU) while scoring 256x more candidates.
 
-**What's still wrong.** Sampled softmax with 256 negatives is better than BCE with 1, but it only approximates a softmax over the full catalog: each step sees 256/3,415 ≈ 7.5% of the items. Petrov & Macdonald (2023) showed that even sampled softmax is somewhat overconfident: its predicted probabilities run higher than the true ones. v3's gBCE takes a different route: it goes back to BCE and corrects the overconfidence directly, by shrinking the positive term according to how few negatives were sampled.
+**What's still wrong.** Sampled softmax with 256 negatives is better than BCE with 1, but it only approximates a softmax over the full catalog: each step sees 256/3,415 ≈ 7.5% of the items. Petrov & Macdonald (2023) showed that even sampled softmax is somewhat overconfident: its predicted probabilities run higher than the true ones. v3's gBCE takes a different route: it goes back to BCE and corrects the overconfidence directly, by shrinking the positive term according to how few negatives were sampled. v3 also answers a question v2 leaves open, because v2 changed two things at once: is it the softmax that helped, or the 256 negatives?
 
 ## v3: Generalized BCE Loss
 
 ### Run
 
-`uv run python train_v3.py --device mps --epochs 400 --eval-every 20`
+`uv run python train_v3.py --device mps --epochs 200 --eval-every 20`
 
 ### Output
 
@@ -214,48 +218,38 @@ Number Items: 3,416
 Dataset Lengths: 6040 6040 6040
 Model parameters: 211,500
 Estimate batches per epoch: 47
-[05:36:53] [Epoch 1/400] Avg loss: 2.4040 | Avg P(pos): 0.4723
-[05:36:55] [Epoch 2/400] Avg loss: 1.3705 | Avg P(pos): 0.3710
-[05:36:57] [Epoch 3/400] Avg loss: 0.7902 | Avg P(pos): 0.2712
-[05:36:59] [Epoch 4/400] Avg loss: 0.4670 | Avg P(pos): 0.1986
-[05:37:01] [Epoch 5/400] Avg loss: 0.2810 | Avg P(pos): 0.1432
+[16:02:28] [Epoch 1/200] Avg loss: 0.3580 | Avg P(pos): 0.3059
+[16:02:30] [Epoch 2/200] Avg loss: 0.0685 | Avg P(pos): 0.0743
+[16:02:31] [Epoch 3/200] Avg loss: 0.0259 | Avg P(pos): 0.0264
+[16:02:33] [Epoch 4/200] Avg loss: 0.0152 | Avg P(pos): 0.0135
+[16:02:35] [Epoch 5/200] Avg loss: 0.0112 | Avg P(pos): 0.0085
 ...
-[05:37:42] [Epoch 20/400] Avg loss: 0.0090 | Avg P(pos): 0.0054 | HR@10: 0.4311 NDCG@10: 0.2341
-[05:38:31] [Epoch 40/400] Avg loss: 0.0082 | Avg P(pos): 0.0055 | HR@10: 0.4381 NDCG@10: 0.2393
-[05:39:20] [Epoch 60/400] Avg loss: 0.0082 | Avg P(pos): 0.0056 | HR@10: 0.4397 NDCG@10: 0.2418
-[05:40:09] [Epoch 80/400] Avg loss: 0.0081 | Avg P(pos): 0.0060 | HR@10: 0.4427 NDCG@10: 0.2472
-[05:40:57] [Epoch 100/400] Avg loss: 0.0079 | Avg P(pos): 0.0078 | HR@10: 0.4930 NDCG@10: 0.2837
-[05:41:45] [Epoch 120/400] Avg loss: 0.0077 | Avg P(pos): 0.0111 | HR@10: 0.5584 NDCG@10: 0.3273
-[05:42:31] [Epoch 140/400] Avg loss: 0.0075 | Avg P(pos): 0.0153 | HR@10: 0.6081 NDCG@10: 0.3635
-[05:43:19] [Epoch 160/400] Avg loss: 0.0073 | Avg P(pos): 0.0187 | HR@10: 0.6382 NDCG@10: 0.3894
-[05:44:05] [Epoch 180/400] Avg loss: 0.0071 | Avg P(pos): 0.0223 | HR@10: 0.6609 NDCG@10: 0.4215
-[05:44:51] [Epoch 200/400] Avg loss: 0.0070 | Avg P(pos): 0.0256 | HR@10: 0.6929 NDCG@10: 0.4479
-[05:45:37] [Epoch 220/400] Avg loss: 0.0069 | Avg P(pos): 0.0298 | HR@10: 0.7099 NDCG@10: 0.4685
-[05:46:23] [Epoch 240/400] Avg loss: 0.0068 | Avg P(pos): 0.0335 | HR@10: 0.7228 NDCG@10: 0.4848
-[05:47:09] [Epoch 260/400] Avg loss: 0.0067 | Avg P(pos): 0.0365 | HR@10: 0.7409 NDCG@10: 0.5038
-[05:47:54] [Epoch 280/400] Avg loss: 0.0066 | Avg P(pos): 0.0399 | HR@10: 0.7523 NDCG@10: 0.5154
-[05:48:40] [Epoch 300/400] Avg loss: 0.0065 | Avg P(pos): 0.0415 | HR@10: 0.7583 NDCG@10: 0.5237
-[05:49:27] [Epoch 320/400] Avg loss: 0.0065 | Avg P(pos): 0.0430 | HR@10: 0.7626 NDCG@10: 0.5309
-[05:50:12] [Epoch 340/400] Avg loss: 0.0064 | Avg P(pos): 0.0471 | HR@10: 0.7720 NDCG@10: 0.5367
-[05:50:57] [Epoch 360/400] Avg loss: 0.0064 | Avg P(pos): 0.0476 | HR@10: 0.7786 NDCG@10: 0.5421
-[05:51:42] [Epoch 380/400] Avg loss: 0.0063 | Avg P(pos): 0.0497 | HR@10: 0.7760 NDCG@10: 0.5477
-[05:52:27] [Epoch 400/400] Avg loss: 0.0063 | Avg P(pos): 0.0501 | HR@10: 0.7800 NDCG@10: 0.5503
-[05:52:36] [Epochs 400] Test metrics: HR@10: 0.7579 NDCG@10: 0.5322
+[16:03:15] [Epoch 20/200] Avg loss: 0.0077 | Avg P(pos): 0.0094 | HR@10: 0.5820 NDCG@10: 0.3386
+[16:04:01] [Epoch 40/200] Avg loss: 0.0064 | Avg P(pos): 0.0449 | HR@10: 0.7833 NDCG@10: 0.5484
+[16:04:47] [Epoch 60/200] Avg loss: 0.0060 | Avg P(pos): 0.0618 | HR@10: 0.8161 NDCG@10: 0.5933
+[16:05:33] [Epoch 80/200] Avg loss: 0.0059 | Avg P(pos): 0.0701 | HR@10: 0.8250 NDCG@10: 0.6095
+[16:06:17] [Epoch 100/200] Avg loss: 0.0058 | Avg P(pos): 0.0742 | HR@10: 0.8276 NDCG@10: 0.6193
+[16:07:02] [Epoch 120/200] Avg loss: 0.0058 | Avg P(pos): 0.0794 | HR@10: 0.8348 NDCG@10: 0.6249
+[16:07:46] [Epoch 140/200] Avg loss: 0.0057 | Avg P(pos): 0.0804 | HR@10: 0.8409 NDCG@10: 0.6324
+[16:08:31] [Epoch 160/200] Avg loss: 0.0057 | Avg P(pos): 0.0817 | HR@10: 0.8437 NDCG@10: 0.6360
+[16:09:15] [Epoch 180/200] Avg loss: 0.0057 | Avg P(pos): 0.0843 | HR@10: 0.8404 NDCG@10: 0.6361
+[16:09:59] [Epoch 200/200] Avg loss: 0.0057 | Avg P(pos): 0.0836 | HR@10: 0.8444 NDCG@10: 0.6346
+[16:10:08] [Epochs 200] Test metrics: HR@10: 0.8162 NDCG@10: 0.6091
 
   Prediction demo (user 1):
     Recent history:  Bug's Life, A (1998), Antz (1998), Hunchback of Notre Dame, The (1996), Hercules (1997), Mulan (1998)
     Ground truth:    Pocahontas (1995)
     Model top-10:
        1. Lion King, The (1994)
-       2. Little Mermaid, The (1989)
-       3. Lady and the Tramp (1955)
-       4. Jungle Book, The (1967)
-       5. Peter Pan (1953)
-       6. Fantasia (1940)
-       7. Anastasia (1997)
-       8. Sleeping Beauty (1959)
+       2. Prince of Egypt, The (1998)
+       3. Anastasia (1997)
+       4. Rescuers Down Under, The (1990)
+       5. Iron Giant, The (1999)
+       6. Balto (1995)
+       7. Parent Trap, The (1998)
+       8. Babe (1995)
        9. Pocahontas (1995) <- hit
-      10. 101 Dalmatians (1961)
+      10. Fantasia 2000 (1999)
 ```
 
 ### Takeaway
@@ -264,26 +258,26 @@ Estimate batches per epoch: 47
 
 **What gBCE does differently.** With 256 sampled negatives, the model sees only α = 256/3,415 ≈ 7.5% of the items it should be ranked against. BCE trained this way learns probabilities that are far too high: it has no idea how many other items it never saw. gBCE fixes this by raising the positive's predicted probability to a power β, which is the same as multiplying the positive term by β: `-log(P^β) = β · -log(P)`. β comes from `t` and the sampling rate: `β = α · (t · (1 - 1/α) + 1/α)`. With `t = 0`, β = 1 and gBCE is plain BCE. With `t = 1`, β = α and the correction is complete. The paper's default, `t = 0.75`, gives β ≈ 0.31 here. As in the paper's reference code, the loss is the average of the positive term and the 256 negative terms.
 
-**gBCE needs more epochs.** v1, v2 and v4 train for 200 epochs. v3 trains for 400, because at 200 it is still far from done:
+**With the same 256 negatives, the three losses rank alike.** v2 changed the loss and the number of negatives together. `train_v3.py --t 0` is plain BCE with v3's 256 negatives, which separates the two:
 
-| Loss (ML-1M, 256 negatives) | Epochs | Val HR@10 | Val NDCG@10 | Test HR@10 | Test NDCG@10 |
-|-----------------------------|--------|-----------|-------------|------------|--------------|
-| v2: sampled softmax | 200 | 0.7978 | 0.5665 | 0.7656 | 0.5447 |
-| plain BCE (`t = 0`, β = 1) | 200 | 0.7311 | 0.4842 | 0.6982 | 0.4591 |
-| gBCE (`t = 0.75`, β ≈ 0.31) | 200 | 0.6944 | 0.4485 | 0.6704 | 0.4285 |
-| **v3: gBCE (`t = 0.75`)** | **400** | **0.7800** | **0.5503** | **0.7579** | **0.5322** |
+| Loss (ML-1M, 200 epochs) | Negatives | Val HR@10 | Val NDCG@10 | Test HR@10 | Test NDCG@10 |
+|--------------------------|-----------|-----------|-------------|------------|--------------|
+| v1: BCE | 1 | 0.8432 | 0.6133 | 0.8220 | 0.5910 |
+| v2: sampled softmax | 256 | 0.8515 | 0.6426 | 0.8228 | 0.6219 |
+| plain BCE (`--t 0`, β = 1) | 256 | 0.8452 | 0.6361 | 0.8180 | 0.6138 |
+| **v3: gBCE (`t = 0.75`, β ≈ 0.31)** | **256** | **0.8444** | **0.6346** | **0.8162** | **0.6091** |
 
-The 200-epoch rows are separate runs, so they differ slightly from epoch 200 of the 400-epoch output above.
+Against 100 random items, HR@10 doesn't tell the four apart: they are within a point of each other. NDCG@10 does. The three losses with 256 negatives are 2 to 3 points ahead of v1 and within about a point of each other: sampled softmax is slightly ahead, and the two BCE variants tie. So most of what v2 gained over v1 came from the 256 negatives, not from the softmax. Petrov & Macdonald report the same on ML-1M: with 256 negatives, 7.5% of the catalog, BCE, gBCE and sampled softmax reach a similar NDCG@10, and gBCE's advantage shows with few negatives (their Section 6.2.4). v4 scores these same models against the full catalog, where the gap to v1 is much larger.
 
-The positive is one term out of 257, so the negatives dominate the early gradient. With either BCE variant, validation HR@10 sits near 0.44 for about 80 epochs, about what ranking by popularity scores (0.43), before the model starts using the sequence. (v4's initialization shortens plateaus like this one.) Shrinking the positive term further with β < 1 slows learning again, so at 200 epochs gBCE is behind plain BCE. Given 400 epochs, gBCE reaches sampled softmax on HR@10 (0.7579 against 0.7656) but stays behind on NDCG@10 (0.5322 against 0.5447). In the prediction demo, v3's top 10 is Disney animation, with the ground truth at rank 9.
+**gBCE starts more slowly.** β < 1 shrinks the positive's share of the gradient, and the model takes longer to start using the sequence: at epoch 20, v3's validation HR@10 is 0.58, against 0.66 for plain BCE and 0.80 for sampled softmax. By epoch 200 it has caught up with plain BCE.
 
 **`t` and the number of negatives work together.** α is the fraction of negatives sampled, so the size of the correction depends on both knobs. With all 3,415 negatives, α = 1 and β = 1 for any `t`: there is nothing to correct. With 256 negatives and `t = 0.75`, β ≈ 0.31. With a single negative, β ≈ 0.25. `num_negatives` sets how big the gap is; `t` sets how much of it to close.
 
-**What calibration buys, and what it doesn't.** gBCE's benefit is in the probability values themselves, which matter when you use a score as a probability, for example multiplying P(purchase) by price to estimate revenue. HR@10 and NDCG@10 only look at the order of the scores, so they can't show it. `Avg P(pos)` does move: over real targets at 200 epochs it is 0.026 for gBCE and 0.080 for plain BCE, both with 256 negatives, against 0.82 for v1 with one. More negatives already pull the probabilities down, and gBCE pulls them further. Lower isn't automatically better calibrated, though: calibration compares each probability with how often the item really is next, which the paper measures against the full catalog and this repo doesn't compute.
+**What calibration buys, and what it doesn't.** gBCE's benefit is in the probability values themselves, which matter when you use a score as a probability, for example multiplying P(purchase) by price to estimate revenue. HR@10 and NDCG@10 only look at the order of the scores, so they can't show it. `Avg P(pos)` does move: over real targets at 200 epochs it is 0.084 for gBCE and 0.18 for plain BCE, both with 256 negatives, against 0.87 for v1 with one. More negatives already pull the probabilities down, and gBCE pulls them further. Lower isn't automatically better calibrated, though: calibration compares each probability with how often the item really is next, which the paper measures against the full catalog and this repo doesn't compute.
 
-**Why NDCG trails sampled softmax.** gBCE scores each item on its own, without the competition between candidates that lifted v2's NDCG. If you only care about ranking, sampled softmax is the better and faster choice, which is why v4+ use it.
+**Which loss to carry forward.** With 256 negatives, the choice changes little here. Sampled softmax is the simplest of the three (no `t` to set), slightly ahead on the metrics above, and what HSTU and eSASRec train with, so v4+ use it. gBCE is the one to reach for when a score has to work as a probability, or when only a few negatives fit in memory.
 
-**What we learned about the loss.** v1-v3 hold the architecture fixed and change only the loss, and on ML-1M the loss alone moves the metrics this much. v1's overconfidence, v2's softmax fix and v3's calibration are all about how the training signal is shaped, not about how attention works. This matches Klenitskiy & Vasilev's 2023 finding that the loss, not attention, held SASRec back. Later versions show the architecture still has room (v6 and v7).
+**What we learned about the loss.** v1-v3 hold the architecture fixed and change only the training signal. On ML-1M, the number of negatives is what moves the metrics: with 256 in place of 1, HR@10 against the full catalog rises by about 6 points, whichever of the three losses uses them (v4 has the table). This matches Klenitskiy & Vasilev's 2023 finding that the loss, not attention, held SASRec back, and Petrov & Macdonald's that with enough negatives the three losses come out alike. Later versions show the architecture still has room (v6 and v7).
 
 ## v4: Implementation Refinements
 
@@ -295,26 +289,32 @@ The positive is one term out of 257, so the negatives dominate the early gradien
 
 **What changed.** Same sampled softmax loss as v2, plus five implementation refinements, full-catalog evaluation and resumable checkpoints. v4 is the last single-file version: v5 runs this same script, and v6+ import a shared `sasrec/` package.
 
-**Results on ML-1M (200 epochs, dim=50, blocks=2, heads=1, seed=42, on a Modal A10 with `--device cuda`, commit `d9774e5`; a run on a Mac with `--device mps` lands within 0.5 points):**
+**Results on ML-1M, against the full catalog (200 epochs, dim=50, blocks=2, heads=1, seed=42, on a Modal A10 with `--device cuda`; v1-v3 ran at commit `45e097d` and v4 at `d9774e5`, and v4's run on a Mac with `--device mps` lands within 0.5 points):**
 
-| Metric (full-catalog) | v2 (SSM)* | v4 (SSM + refinements) |
-|-----------------------|-----------|------------------------|
-| Val HR@10 | 0.2414 | 0.3167 |
-| Val NDCG@10 | 0.1311 | 0.1743 |
-| Test HR@10 | 0.2303 | 0.2993 |
-| Test NDCG@10 | 0.1268 | 0.1707 |
+| Version | Loss | Negatives | Val HR@10 | Val NDCG@10 | Test HR@10 | Test NDCG@10 |
+|---------|------|-----------|-----------|-------------|------------|--------------|
+| v1* | BCE | 1 | 0.2551 | 0.1347 | 0.2424 | 0.1294 |
+| v2* | sampled softmax | 256 | 0.3187 | 0.1765 | 0.3063 | 0.1722 |
+| `train_v3.py --t 0`* | BCE | 256 | 0.3146 | 0.1752 | 0.2995 | 0.1704 |
+| v3* | gBCE | 256 | 0.3104 | 0.1747 | 0.2977 | 0.1702 |
+| **v4** | **sampled softmax** | **256** | **0.3167** | **0.1743** | **0.2993** | **0.1707** |
 
-\*`train_v2.py` itself ranks against 100 sampled items. To compare the two on one metric, v2 was trained as is and the same model was then scored with v4's `evaluate` function, which takes it unchanged:
+\*`train_v1.py` to `train_v3.py` themselves rank against 100 sampled items. To put every version on one metric, each was trained as is and the same model was then scored with v4's `evaluate` function, which takes it unchanged:
 
 <details>
-<summary>The script that produced the v2 column</summary>
+<summary>The script that produced the v1-v3 rows</summary>
 
 ```python
-# Save as v2_full_catalog.py in the repo root, then run it like train_v2.py: uv run python v2_full_catalog.py --device cuda
+# Save as full_catalog.py in the repo root. It runs train_v1.py, train_v2.py or train_v3.py as it is, then scores
+# the trained model against the full catalog, e.g.: uv run python full_catalog.py train_v2 --device cuda
+import importlib
+import sys
+
 import torch
 
-import train_v2
 import train_v4
+
+script = importlib.import_module(sys.argv.pop(1))  # train_v1, train_v2 or train_v3; what follows are its own arguments
 
 
 def score_on_full_catalog(user, model, user_train, user_valid, user_test, num_items, max_len, device, titles):
@@ -326,21 +326,21 @@ def score_on_full_catalog(user, model, user_train, user_valid, user_test, num_it
             print(f"full catalog, {mode}: HR@10 {hr:.4f} NDCG@10 {ndcg:.4f}")
 
 
-train_v2.demo = score_on_full_catalog  # train_v2.main() calls demo() with the trained model when it finishes
-train_v2.main()
+script.demo = score_on_full_catalog  # each script's main() calls demo() with the trained model when it finishes
+script.main()
 ```
 
 </details>
 
-The refinements add about 7 points of HR@10: 7.5 on validation and 6.9 on test.
+**The refinements don't change the accuracy.** v4 trains with v2's loss and negatives and ends within 0.7 points of it on every metric. On 6,040 users a single HR@10 carries about 0.6 points of test-set noise, so that is a tie. The same goes for the four rows with 256 negatives: they are within a point of each other. What stands apart is v1, 6 points of HR@10 behind with its one negative.
 
-Look at what the kind of evaluation does to one model. Ranked against 101 items, v2's validation HR@10 is 0.79. Ranked against all 3,416 items, the same model's is 0.24. Only the full-catalog number says how often the right movie would make a real top 10.
+**What sampled evaluation hides.** Ranked against 101 items, v2's validation HR@10 is 0.86. Ranked against all 3,416 items, the same model's is 0.32. Only the full-catalog number says how often the right movie would make a real top 10. Sampled evaluation also squeezes models together: v1 and v2 are 1 point of HR@10 apart on it (0.85 and 0.86) and 6 points apart here.
 
-For reference, Zhai et al. (2024) report SASRec on ML-1M at HR@10 0.2853 and NDCG@10 0.1603 with full-catalog eval. Our v4 is higher (0.2993), but the numbers aren't directly comparable: our ML-1M drops items with fewer than 5 ratings (3,416 items), and theirs keeps the full catalog (3,706 items).
+**Against published numbers.** Petrov & Macdonald (2023) score the same 3,416-item ML-1M against the full catalog (their Table 3). Their SASRec with BCE and one negative reaches 0.247 on HR@10 (which they call Recall@10) and 0.131 on NDCG@10; v1's test numbers are 0.2424 and 0.1294. Their gSASRec reaches 0.300 and 0.176, and v3's are 0.2977 and 0.1702. They train until validation stops improving for 200 epochs; v3 at 400 epochs scores 0.3031 and 0.1739. Zhai et al. (2024) report SASRec on ML-1M at HR@10 0.2853 and NDCG@10 0.1603 with full-catalog eval. Our v4 is higher (0.2993), but the numbers aren't directly comparable: our ML-1M drops items with fewer than 5 ratings (3,416 items), and theirs keeps the full catalog (3,706 items).
 
-**What the refinements do and why they matter:**
+**What the refinements do:**
 
-- **Normal weight init with `std=1/sqrt(d)`** is likely the biggest contributor; we didn't ablate the refinements one at a time. (The code calls `trunc_normal_`, but its default cutoffs at ±2 are far outside this range, so nothing is cut; [DETAILS](DETAILS.md#a-stray-weight-in-the-v4-v7-init) covers one corner case.) PyTorch initializes embeddings from N(0,1), so each element has variance 1. The model scores an item by a dot product of its output, which a LayerNorm keeps at about unit scale per feature, with the item's embedding. Over dim=50 that dot product has variance about 50, so the first scores land around ±7 (sqrt(50)), and the sampled softmax starts far from chance. Attention itself is fine: each block normalizes its input before the queries and keys, so the embedding scale never reaches the attention scores. With `std=1/sqrt(d)` the first scores start near unit scale. v2 started at loss 17.8 against 5.55 for guessing; v4 started at 5.4 and passed v2's final full-catalog validation HR@10 (0.24) between epochs 40 and 60 of 200.
+- **Normal weight init with `std=1/sqrt(d)`**, and no scale on the item embeddings: one rule for every weight, where v1-v3 follow the authors' code (Glorot uniform, item embeddings × sqrt(d)). The attention and feed-forward weights get the same std either way. The embedding tables start larger here, 0.14 against 0.024 for the items. On ML-1M it makes no difference we can measure, since v4 as a whole ties v2; we haven't compared the two on ML-20M. (The code calls `trunc_normal_`, but its default cutoffs at ±2 are far outside this range, so nothing is cut; [DETAILS](DETAILS.md#a-stray-weight-in-the-v4-v7-init) covers one corner case.)
 - **Reversed positional embeddings** number positions back from the prediction, so index 0 is always the most recent item. Huang (2025, arxiv: 2504.09596) argues positions should count back from the item being predicted, and reversing the window does that for the last position. Here it changes nothing: every sequence is left-padded to the same length, so forward numbering already puts the prediction in a fixed slot, and the two orders are the same table with its rows relabeled. Reversal matters when sequence lengths vary, as with right padding.
 - **Attention weight dropout** was missing in v1-v3. Standard Transformer implementations (e.g. tensor2tensor) apply dropout to the attention weights after softmax, not just to the output. One line, standard practice.
 - **Two cleanups:** the causal mask is built once as a registered buffer instead of every forward pass, and the feed-forward activation and hidden size are configurable.
@@ -377,7 +377,7 @@ Flip both and you have the authors' code. At v4's 2 blocks the choice hardly mat
 
 Others have noticed the mismatch. [pmixer/SASRec.pytorch#47](https://github.com/pmixer/SASRec.pytorch/issues/47) (2025) points it out, and that port has used standard LayerNorm since; they compared at 2 and 3 blocks, where the wirings are close. Many ports still copy the original wiring, among them RecTools' default SASRec layer and the code behind gSASRec. As far as we found, nobody had tied it to SASRec's collapse with depth, which v5 does.
 
-**The lesson.** v1-v3 proved the loss function matters. v4 shows implementation details matter too: about 7 points of full-catalog HR@10 (0.24 to 0.32 on validation) from changes that didn't touch the loss or model capacity. D'Ercoli et al. (2025), re-implementing SASRec and a successor on one codebase, also suspect implementation details behind gaps between papers.
+**The lesson.** v4's refinements are neutral on ML-1M: same loss, same negatives, same result as v2. The implementation details that move the numbers are elsewhere. One is the starting weights, which the paper never mentions and which are worth more than 8 points of HR@10 to v1. The other is the block wiring, which v5 tests at depth. D'Ercoli et al. (2025), re-implementing SASRec and a successor on one codebase, also suspect implementation details behind gaps between papers.
 
 ## v5: Scaling to ML-20M
 
@@ -657,7 +657,7 @@ Only φ1 (+0.47), the init (-0.92) and the input LayerNorm (diverged) are beyond
 
 - **φ1.** SwishLayerNorm, `h ⊙ sigmoid(LayerNorm(h))`, a common alternative that normalizes inside the projection, is the best single change here. HSTU doesn't use it on the projection, so v8 keeps SiLU. v9 shows the gain doesn't survive HSTU's training recipe.
 - **LayerNorms.** HSTU's have no learned scale or shift. Adding them ties here (+0.26), and v9 shows even that doesn't survive the recipe.
-- **Init.** HSTU's std 0.02 is much smaller than SASRec's 1/sqrt(256) = 0.0625. Scaling the item embeddings by sqrt(dim) brings them back to about 0.28 per feature, large next to each block's first output. SASRec's init without that scale is clearly worse (the gap was clear at epoch 50, so this run wasn't extended).
+- **Init.** HSTU's std 0.02 is much smaller than v4-v7's 1/sqrt(256) = 0.0625. Scaling the item embeddings by sqrt(dim) brings them back to about 0.28 per feature, large next to each block's first output. v4-v7's init, which has no such scale, is clearly worse here (the gap was clear at epoch 50, so this run wasn't extended).
 - **Input LayerNorm.** Without it, the projection reads the raw residual stream, the wiring that collapses SASRec at 8 blocks (v5). Here the loss turned NaN at epoch 16. A layer without the input LayerNorm does train if it has another stabilizer, and each of these alone is enough (30 epochs, validation HR@10, against 0.3658 for v8):
 
   | No input LayerNorm, plus | Validation HR@10 at epoch 30 |

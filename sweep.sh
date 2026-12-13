@@ -59,7 +59,7 @@ NEW=(
     "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed 44 $CKPT"
     "python -u train_v9.py --dataset ml-20m --seed 43 $CKPT"
     "python -u train_v9.py --dataset ml-20m --seed 44 $CKPT"
-    # v4: the ML-1M baseline in CURRICULUM v4 (CURRICULUM v4's v2 column comes from the script printed there)
+    # v4: the ML-1M baseline in CURRICULUM v4 (that table's v1-v3 rows come from the script printed there)
     "python -u train_v4.py --dataset ml-1m $CKPT"
 )
 

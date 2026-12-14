@@ -118,7 +118,9 @@ The authors' init ends 0.5 points of HR@10 behind, on validation and on test. Th
 
 The second row starts v7 the way v1-v3 start: both embedding tables and every linear weight are drawn Glorot uniform, and the item embeddings are multiplied by sqrt(d) going in. The relative bias tables, which v1-v3 don't have, start as in v7. So the item table, which the scores read, starts 7 times smaller, and the items go in at twice the size of the positions where v7 has them at the same size. We haven't tested which of the two matters.
 
-This doesn't make std 1/sqrt(d) the better rule everywhere: on HSTU's layer it is 0.9 points behind HSTU's own init ([CURRICULUM v8](CURRICULUM.md#v8-hstu)).
+Half a point matters when v7 is compared with HSTU. v8, HSTU's layer with v7's loss, scores 0.3913 on validation and 0.3582 on test. That is 0.8 and 0.7 points behind v7 as written, and 0.3 and 0.2 behind v7 with the authors' init, at the edge of the noise on validation and inside it on test. Under v9's recipe, where SASRec's block leads HSTU's by 0.45 points over three seeds, we haven't measured the authors' init.
+
+The rule isn't better everywhere: on HSTU's layer it is 0.9 points behind HSTU's own init ([CURRICULUM v8](CURRICULUM.md#v8-hstu)).
 
 <details>
 <summary>The script that produced the second row</summary>

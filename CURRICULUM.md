@@ -24,12 +24,14 @@ Results name the commit they ran at. The ones from before v0.4.0 (`9bb88c6`, `22
 
 ## Differences
 
-Here are known differences from the original SASRec implementation.
+Here are known differences from the original SASRec implementation and, for later versions, from the papers they follow.
 
 - **Pre-LN block wiring**, `x + sublayer(LayerNorm(x))`. This is the formula in the SASRec paper (Section III-C), but the authors' released code wires it differently, and the difference decides whether depth works (v4 and v5). With pre-LN the gradients are well-behaved from the start of training (Xiong et al. ICML 2020), and it is what HSTU and PinnerFormer use.
 - **Weight initialization.** v1-v3 start the way the authors' code does: Glorot (Xavier) uniform for every weight, with the item embeddings multiplied by sqrt(d) going in. The paper doesn't describe an initialization, and leaving the weights at PyTorch's defaults costs v1 more than 8 points of HR@10 (v1). v4-v7 draw every weight from a normal with `std=1/sqrt(d)` and drop the scale. That is the same std for the attention and feed-forward weights, and larger embedding tables. On ML-1M it scores the same (v4); we haven't compared the two on ML-20M. v8+ use HSTU's (std 0.02, item embeddings scaled by sqrt(d)).
 - **Reversed positional embeddings.** The original counts positions forward; v4-v7 count backward from the prediction position, after Huang (2025, arxiv: 2504.09596), who argues positions should count back from the item being predicted. Because every sequence is left-padded to the same length, those two orders are the same table with its rows relabeled (v4). v8+ count forward from each user's oldest item, as HSTU does, which is a different numbering for every user with fewer than 199 items.
 - **Padding.** v1-v7 mask only later positions in attention, so the padding slots before a short history stay visible as keys (they hold a position embedding and no item); the authors' code zeroes them. v8+ mask them, as HSTU does.
+- **Biases and the output projection.** v1-v7 write attention as the paper's equations do: no bias on the query, key and value projections, and a bias in both feed-forward layers. The authors' code and most PyTorch versions give the three projections a bias as well, their frameworks' default. v1-v7 also keep the Transformer's output projection after attention, which the paper and the authors' code don't have. On ML-1M the four layouts score within a point of each other ([DETAILS](DETAILS.md#biases-and-the-output-projection-in-attention)). v8+ follow HSTU's setup: no bias on the projection that makes U, V, Q and K, and one on the output projection.
+- **Negatives.** v1 trains with one negative for each positive, as its paper does. v2 to v10 all train with 256, whatever their own papers used (3,000 in v2's, 128 in HSTU's), so that no step from one version to the next also changes the number of negatives (v2).
 
 These are intentional choices, not bugs. v1-v3 keep the original's initialization and forward positions; v4-v7 change both, and v4 shows what each change does.
 
@@ -201,6 +203,28 @@ Estimate batches per epoch: 47
 **What improved: where the right item lands.** v1 already puts the ground truth in the top 10 of its 101 candidates for 84% of users, and v2 barely moves that: HR@10 is 0.85 on validation and the same 0.82 on test. What moves is where in the top 10 the item lands. NDCG@10 gains 3 points, on validation and on test. Ranking against 100 random items hides most of the change, though: against the whole catalog, v2 is 6 points of HR@10 ahead of v1 (v4).
 
 **Why shared negatives work.** Each user's 256 negatives are reused across all 199 positions in their sequence. An unseen item is unseen at every position, so there's no reason to sample different negatives per position. v2 trains no slower than v1 (about 7 minutes against 9 on a MacBook GPU) while scoring 256x more candidates.
+
+**Why 256 negatives, here and in every later version.** Each paper picked its own number:
+
+| Paper | Negatives for each positive |
+|-------|-----------------------------|
+| SASRec (Kang & McAuley 2018), v1's paper | 1 |
+| Klenitskiy & Vasilev (2023), v2's | 3,000 in its results; it calls about 1,000 a good option |
+| gSASRec (Petrov & Macdonald 2023), v3's | 256 on ML-1M |
+| eSASRec (Tikhonovich et al. 2025) | 256 on ML-20M |
+| HSTU (Zhai et al. 2024), v8-v10's | 128 on ML-1M and ML-20M |
+
+v1 keeps its paper's one negative. From v2 to v10 we use 256, whatever the version's own paper used. The number moves the metrics by itself, so if it changed from one version to the next, part of that version's gain would come from the extra negatives and not from the change it teaches. HSTU's paper holds the number constant across the methods it compares for the same reason (its Appendix D). 256 is gSASRec's number on ML-1M and eSASRec's on ML-20M, and every version still trains on one A10 with it, 16 blocks included, once v9 draws a fresh set at every position ([DETAILS](DETAILS.md#memory-of-per-position-negatives)).
+
+That leaves two known gaps to the papers. HSTU's 128 would cost v9 about a point on ML-20M (v9). And v2 would score a little higher with its own paper's 3,000:
+
+| `train_v2.py` on ML-1M | Val HR@10 | Val NDCG@10 | Test HR@10 | Test NDCG@10 |
+|------------------------|-----------|-------------|------------|--------------|
+| `--num-negatives 128` | 0.3124 | 0.1732 | 0.3025 | 0.1702 |
+| 256, the default | 0.3162 | 0.1781 | 0.3070 | 0.1729 |
+| `--num-negatives 3000` | 0.3255 | 0.1868 | 0.3141 | 0.1801 |
+
+These are ranked against the full catalog, which v4 introduces, with the script printed there (200 epochs, seed 42, on a MacBook GPU with `--device mps`, commit `da1f647`; v4's table has the 256 run on an A10). 128 and 256 are inside one run's test-set noise of each other (0.6 points). 3,000 is 0.7 to 0.9 points of HR@10 above 256, and close to what the paper reports for it (0.3159 and 0.1857 on test). More negatives help, slowly.
 
 **What's still wrong.** Sampled softmax with 256 negatives is better than BCE with 1, but it only approximates a softmax over the full catalog: each step sees 256/3,415 ≈ 7.5% of the items. Petrov & Macdonald (2023) showed that even sampled softmax is somewhat overconfident: its predicted probabilities run higher than the true ones. v3's gBCE takes a different route: it goes back to BCE and corrects the overconfidence directly, by shrinking the positive term according to how few negatives were sampled. v3 also answers a question v2 leaves open, because v2 changed two things at once: is it the softmax that helped, or the 256 negatives?
 
@@ -708,7 +732,7 @@ With the same loss, HSTU's layer is 0.7 points behind SASRec's block on test and
 - **Negatives drawn per position.** Each position gets its own 256 random negatives from the whole catalog, instead of one set per user, shared by all positions and filtered against the user's history.
 - **Collision masking.** An unfiltered negative can be the target itself; its score is masked so the model isn't pushed away from the right answer.
 
-HSTU's ML-20M setup uses 128 negatives. v9 uses 256, eSASRec's number, which did better (below).
+HSTU's ML-20M setup uses 128 negatives. v9 uses 256, eSASRec's number and the one every version since v2 trains with, which did better (below).
 
 **How many negatives, and does the recipe help?** Validation HR@10 at epoch 50, 8 blocks, seed 42. The model code is the same in every run (commits `227780d`, `2ad5293` and `eb9f661`), and time gaps are measured without a "now".
 

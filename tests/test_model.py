@@ -216,3 +216,19 @@ def test_v1_to_v3_start_from_the_sasrec_authors_init(script):
         model(x)
         expected = model.item_embedding_table(x) * dim**0.5 + model.position_embedding_table.weight
     assert torch.allclose(seen[0], expected)
+
+
+@pytest.mark.parametrize(
+    "model_class",
+    [train_v1.SASRec, train_v2.SASRec, train_v3.SASRec, train_v4.SASRec, SASRec],
+    ids=lambda model_class: model_class.__module__,
+)
+def test_attention_projections_have_no_bias_and_feed_forward_layers_do(model_class):
+    # The SASRec paper's Eq. 3 has no bias on the query, key and value projections, and its Eq. 4 has one in
+    # each feed-forward layer. out_proj, which the paper doesn't have, has none either (CURRICULUM, Differences).
+    model = model_class(NUM_ITEMS, MAX_LEN, dropout_rate=0.0, embedding_dim=16)
+    for block in model.attn_blocks:
+        for name in ("query_proj", "key_proj", "value_proj", "out_proj"):
+            assert getattr(block.attn, name).bias is None, name
+        first_layer, _, second_layer = block.ffn
+        assert first_layer.bias is not None and second_layer.bias is not None

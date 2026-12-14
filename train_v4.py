@@ -247,7 +247,10 @@ class SelfAttention(nn.Module):
         # args
         self.num_heads = num_heads
 
-        # setup the attention projections
+        # setup the attention projections. No biases: the SASRec paper's Eq. 3 has none here, and its Eq. 4 gives
+        # the feed-forward layers theirs. (The SASRec authors' code has them here too, TensorFlow's default.)
+        # out_proj is the Transformer's output projection (Vaswani et al. 2017), which mixes the heads back
+        # together. The paper and the authors' code don't have one (CURRICULUM, Differences).
         self.query_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.key_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.value_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)

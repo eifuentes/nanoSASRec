@@ -114,3 +114,83 @@ An ML-20M model has about 10 million weights, so a run has a bit less than an ev
 We found no effect on the results. By the end of training the weight no longer stands out. In the release run of v7 it ends at -2.66, when the std of the item embeddings has grown from 0.06 to 1.1; in the seed-43 run of v7 with v9's recipe it ends at -0.27. And of the three seeds of v7 with v9's recipe, 42 and 43 start with a stray weight and 44 doesn't; their test HR@10 is 0.3713, 0.3726 and 0.3726.
 
 The call stays as it is because the v4-v7 results were trained with it, and changing it would change every starting weight. v8+ use HSTU's init, which doesn't have this case.
+
+## Biases and the output projection in attention
+
+The attention in v1-v7 has four linear layers: the query, key and value projections and an output projection. None has a bias. The two feed-forward layers do. That is how the SASRec paper's equations read, which is not how most code reads, the authors' own included:
+
+| | Bias on Q, K and V | Output projection | Bias in the feed-forward layers |
+|---|--------------------|-------------------|---------------------------------|
+| SASRec paper (Eq. 3 and 4) | no | none | yes |
+| The authors' code, and gSASRec's | yes | none | yes |
+| PyTorch's `nn.MultiheadAttention`, used by the common PyTorch port, RecTools and eSASRec | yes | yes, with a bias | not part of it |
+| v1-v7 | no | yes, without a bias | yes |
+
+- **The biases in code are defaults.** TensorFlow's dense layer, PyTorch's `nn.Linear` and `nn.MultiheadAttention` all add a bias unless told not to. Neither the SASRec paper nor the Transformer paper (Vaswani et al. 2017) writes one on these projections.
+- **They have little to do here.** A bias on the keys changes nothing: it adds the same amount to every score a query compares, and softmax ignores that. A bias on the values or on the output projection adds one fixed vector to every position's output, because softmax weights sum to 1. The feed-forward's last bias already adds a fixed vector to every position. Only a bias on the queries gives the model something new: a score for each key that doesn't depend on which position is asking.
+- **The output projection is the Transformer's.** With one head, as in v1-v4, it adds nothing the value projection couldn't do alone, since two matrices applied in a row are one matrix. With several heads (v5+), each head works in its own slice of the vector, and the output projection lets every head write to all of it.
+
+To see whether any of this moves the results, here is `train_v1.py` on ML-1M with each layout (200 epochs, seed 42, on a MacBook GPU with `--device mps`, commit `da1f647`):
+
+| Attention layout | Bias on Q, K and V | Output projection | Test HR@10 | Test NDCG@10 | Full-catalog val HR@10 | Full-catalog test HR@10 |
+|------------------|--------------------|-------------------|------------|--------------|------------------------|-------------------------|
+| `as-written`: v1 | no | yes | 0.8220 | 0.5926 | 0.2578 | 0.2402 |
+| `paper`: its Eq. 3 | no | no | 0.8185 | 0.5905 | 0.2609 | 0.2407 |
+| `authors`: the authors' code | yes | no | 0.8154 | 0.5923 | 0.2535 | 0.2373 |
+| `pytorch`: `nn.MultiheadAttention` | yes | yes, with a bias | 0.8171 | 0.5896 | 0.2520 | 0.2344 |
+
+The first two metrics are v1's own, against 100 sampled items; the last two rank against the whole catalog (CURRICULUM v4).
+
+The four layouts are within a point of each other on every metric. A single run carries about 0.5 points of test-set noise on the sampled metric and 0.6 against the full catalog, and two Mac runs of the same command differ by about 0.2. The two layouts without biases score a little higher against the full catalog, by less than a point. Nothing here favors adding the biases, so v1-v7 keep the paper's equations. We haven't run this comparison on ML-20M.
+
+v8+ follow the setup behind HSTU's ML-20M results instead: no bias on the projection that makes U, V, Q and K, and one on the output projection. The HSTU paper's equations write a bias on both.
+
+<details>
+<summary>The script that produced the four rows</summary>
+
+```python
+# Save as attention_layers.py in the repo root. It runs train_v1.py with its attention laid out one of four ways,
+# then scores the trained model against the full catalog as well:
+#   uv run python attention_layers.py as-written --device mps   # v1: no biases, and an output projection
+#   uv run python attention_layers.py paper --device mps        # no biases, no output projection (the paper's Eq. 3)
+#   uv run python attention_layers.py authors --device mps      # a bias on Q, K and V, no output projection
+#   uv run python attention_layers.py pytorch --device mps      # a bias on Q, K, V and the output projection
+import sys
+
+import torch
+import torch.nn as nn
+
+import train_v1
+import train_v4
+
+ARM = sys.argv.pop(1)
+assert ARM in ("as-written", "paper", "authors", "pytorch"), ARM
+build = train_v1.SelfAttention.__init__
+
+
+def build_like(self, embedding_dim, num_heads=1):
+    build(self, embedding_dim=embedding_dim, num_heads=num_heads)
+    if ARM == "as-written":
+        return
+    # SASRec.__init__ applies init_weights after this, so the new layers start like the rest: Glorot, zero biases
+    bias = ARM in ("authors", "pytorch")
+    for name in ("query_proj", "key_proj", "value_proj"):
+        setattr(self, name, nn.Linear(embedding_dim, embedding_dim, bias=bias))
+    self.out_proj = nn.Linear(embedding_dim, embedding_dim, bias=True) if ARM == "pytorch" else nn.Identity()
+
+
+def score_on_full_catalog(user, model, user_train, user_valid, user_test, num_items, max_len, device, titles):
+    with torch.no_grad():
+        for mode in ("valid", "test"):
+            hr, ndcg = train_v4.evaluate(
+                model.eval(), user_train, user_valid, user_test, len(user_train), num_items, max_len, device, mode=mode
+            )
+            print(f"full catalog, {mode}: HR@10 {hr:.4f} NDCG@10 {ndcg:.4f}")
+
+
+train_v1.SelfAttention.__init__ = build_like
+train_v1.demo = score_on_full_catalog  # main() calls demo() with the trained model when it finishes
+train_v1.main()
+```
+
+</details>

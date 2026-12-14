@@ -78,7 +78,8 @@ class HSTULayer(nn.Module):
             if input_norm
             else nn.Identity()
         )
-        # one projection for the gate (U), value (V), query (Q) and key (K), split apart after φ1
+        # one projection for the gate (U), value (V), query (Q) and key (K), split apart after φ1. No bias, as
+        # in the setup behind the paper's ML-20M numbers (the paper's Eq. 1 writes one: f1(X) = W1(X) + b1)
         self.uvqk_proj = nn.Linear(in_features=embedding_dim, out_features=4 * embedding_dim, bias=False)
         if phi1 == "swish-layernorm":
             # the alternative φ1: h * sigmoid(LayerNorm(h)) over all four projections together

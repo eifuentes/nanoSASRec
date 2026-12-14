@@ -2,7 +2,7 @@
 
 A walkthrough of v1 to v10, plus an appendix on Dense All Action (v11), an earlier experiment kept for context. Each version builds on the one before and has a **Run** command that reproduces it and a **Takeaway**: what changed, the results, and what we learned. v1-v3 also show the full training output. v1-v4 train on MovieLens 1M and run on a laptop; v5-v10 train on MovieLens 20M on one GPU. Set `--device` to `cpu`, `mps` or `cuda` for your hardware.
 
-Results name the commit they ran at. The ones from before v0.4.0 (`9bb88c6`, `227780d`, `eae5178` and a few more) are commits of the pull request that became v0.4.0; `git fetch origin pull/44/head` makes them available. `45e097d`, where v1-v3 got their init, belongs to the pull request that became v1.0.0 (`git fetch origin pull/52/head`); v1-v3 train the same way in v1.0.0 itself.
+Results name the commit they ran at. The ones from before v0.4.0 (`9bb88c6`, `227780d`, `eae5178` and a few more) are commits of the pull request that became v0.4.0; `git fetch origin pull/44/head` makes them available. `45e097d`, where v1-v3 got their init, belongs to the pull request that became v0.5.0 (`git fetch origin pull/52/head`); v1-v3 train the same way in v0.5.0 itself.
 
 ## Terms
 

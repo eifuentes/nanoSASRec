@@ -79,7 +79,8 @@ class HSTULayer(nn.Module):
             else nn.Identity()
         )
         # one projection for the gate (U), value (V), query (Q) and key (K), split apart after φ1. No bias, as
-        # in the setup behind the paper's ML-20M numbers (the paper's Eq. 1 writes one: f1(X) = W1(X) + b1)
+        # in the setup behind the paper's ML-20M numbers. The paper's Eq. 1 writes one, f1(X) = W1(X) + b1;
+        # adding it ties on ML-20M (DETAILS.md, "Biases and the output projection in attention")
         self.uvqk_proj = nn.Linear(in_features=embedding_dim, out_features=4 * embedding_dim, bias=False)
         if phi1 == "swish-layernorm":
             # the alternative φ1: h * sigmoid(LayerNorm(h)) over all four projections together

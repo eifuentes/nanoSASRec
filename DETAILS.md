@@ -207,8 +207,6 @@ The first two metrics are v1's own, against 100 sampled items; the last two rank
 
 The four layouts are within a point of each other on every metric. A single run carries about 0.5 points of test-set noise on the sampled metric and 0.6 against the full catalog, and two Mac runs of the same command differ by about 0.2. The two layouts without biases score a little higher against the full catalog, by less than a point. Nothing here favors adding the biases, so v1-v7 keep the paper's equations. We haven't run this comparison on ML-20M.
 
-v8+ follow the setup behind HSTU's ML-20M results instead: no bias on the projection that makes U, V, Q and K, and one on the output projection. The HSTU paper's equations write a bias on both. So v8+ leave out a bias their paper writes, which breaks the rule above, and we haven't measured what that bias is worth. Settling one rule for every version is planned for 1.0 ([the issue](https://github.com/eifuentes/nanoSASRec/issues/54)).
-
 <details>
 <summary>The script that produced the four rows</summary>
 
@@ -255,6 +253,48 @@ def score_on_full_catalog(user, model, user_train, user_valid, user_test, num_it
 train_v1.SelfAttention.__init__ = build_like
 train_v1.demo = score_on_full_catalog  # main() calls demo() with the trained model when it finishes
 train_v1.main()
+```
+
+</details>
+
+**v8+ and the bias HSTU's equation writes.** v8+ follow the setup behind HSTU's ML-20M results: no bias on the projection that makes U, V, Q and K, and one on the output projection. The HSTU paper's equation writes a bias on both, so v8+ leave one out. HSTU's code goes both ways: the setup behind the paper's ML-20M numbers has no bias there, and a later release of the layer has one, starting at zero. Here is v8 on ML-20M with that bias added (8 blocks, 50 epochs, seed 42, on a Modal A10; v8's row is the first 50 epochs of the release run at commit `b910df8`, and the other ran at `bbb330d`). The bias starts at zero, so the two models start from the same weights and compute the same thing before training.
+
+| Validation HR@10 at epoch | 10 | 20 | 30 | 40 | 50 |
+|---------------------------|----|----|----|----|----|
+| v8 | 0.3416 | 0.3626 | 0.3724 | 0.3785 | 0.3820 |
+| v8 with the bias | 0.3432 | 0.3644 | 0.3724 | 0.3794 | 0.3827 |
+
+The two are within 0.2 points at every check, inside the noise between two single runs (about 0.3 points, [Reading the Metrics](CURRICULUM.md#reading-the-metrics)). That is a tie, so v8+ keep the layout behind the paper's numbers.
+
+<details>
+<summary>The script that produced the row with the bias</summary>
+
+```python
+# Save as uvqk_bias.py in the repo root. It runs train_v8.py with a bias on the projection that makes U, V, Q and K,
+# as the HSTU paper's equation writes it (f1(X) = W1(X) + b1). v8 has no bias there.
+#   uv run python uvqk_bias.py --dataset ml-20m --epochs 50 --device cuda
+import sys
+
+import torch
+import torch.nn as nn
+
+import train_v8
+from sasrec.model import HSTU
+
+sys.argv += ["--checkpoint-dir", "checkpoints/uvqk-bias"]  # its own folder, so it never resumes a run of v8
+build = HSTU.__init__
+
+
+def build_with_uvqk_bias(self, *args, **kwargs):
+    build(self, *args, **kwargs)
+    # The bias starts at zero and is added after the model is built. It draws no random numbers, so every
+    # other weight starts exactly as in v8, and the model's first output is v8's.
+    for layer in self.hstu_layers:
+        layer.uvqk_proj.bias = nn.Parameter(torch.zeros(layer.uvqk_proj.out_features))
+
+
+HSTU.__init__ = build_with_uvqk_bias
+train_v8.main()
 ```
 
 </details>

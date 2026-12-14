@@ -117,11 +117,12 @@ The call stays as it is because the v4-v7 results were trained with it, and chan
 
 ## Biases and the output projection in attention
 
-The attention in v1-v7 has four linear layers: the query, key and value projections and an output projection. None has a bias. The two feed-forward layers do. That is how the SASRec paper's equations read, which is not how most code reads, the authors' own included:
+The attention in v1-v7 has four linear layers: the query, key and value projections and an output projection. None has a bias. The two feed-forward layers do. The rule is that a linear layer has a bias where the papers' equations write one. That is not how most code reads, the authors' own included:
 
 | | Bias on Q, K and V | Output projection | Bias in the feed-forward layers |
 |---|--------------------|-------------------|---------------------------------|
-| SASRec paper (Eq. 3 and 4) | no | none | yes |
+| SASRec paper (Eq. 3 and 4), one head | no | none | yes |
+| Transformer paper (Vaswani et al. 2017) | no | yes, without a bias | yes |
 | The authors' code, and gSASRec's | yes | none | yes |
 | PyTorch's `nn.MultiheadAttention`, used by the common PyTorch port, RecTools and eSASRec | yes | yes, with a bias | not part of it |
 | v1-v7 | no | yes, without a bias | yes |
@@ -143,7 +144,7 @@ The first two metrics are v1's own, against 100 sampled items; the last two rank
 
 The four layouts are within a point of each other on every metric. A single run carries about 0.5 points of test-set noise on the sampled metric and 0.6 against the full catalog, and two Mac runs of the same command differ by about 0.2. The two layouts without biases score a little higher against the full catalog, by less than a point. Nothing here favors adding the biases, so v1-v7 keep the paper's equations. We haven't run this comparison on ML-20M.
 
-v8+ follow the setup behind HSTU's ML-20M results instead: no bias on the projection that makes U, V, Q and K, and one on the output projection. The HSTU paper's equations write a bias on both.
+v8+ follow the setup behind HSTU's ML-20M results instead: no bias on the projection that makes U, V, Q and K, and one on the output projection. The HSTU paper's equations write a bias on both. So v8+ leave out a bias their paper writes, which breaks the rule above, and we haven't measured what that bias is worth. Settling one rule for every version is planned for 1.0 ([the issue](https://github.com/eifuentes/nanoSASRec/issues/54)).
 
 <details>
 <summary>The script that produced the four rows</summary>

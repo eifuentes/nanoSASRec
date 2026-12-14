@@ -37,9 +37,11 @@ def init_weights(module: nn.Module, embedding_dim: int):
     One rule for every weight, where v1-v3 follow the SASRec authors' code (Glorot uniform, item
     embeddings scaled by sqrt(d)). For a d x d linear layer the two give the same std; the
     embedding tables start larger here, and nothing is scaled going in. On ML-1M the two score
-    the same (CURRICULUM v4). Both are far below PyTorch's default for an embedding table,
-    N(0, 1), which trains much more slowly (DETAILS.md, "Why embedding tables start small").
-    LayerNorm weights start at 1 and biases at 0; the padding row stays zero.
+    the same (CURRICULUM v4). This rule is neither SASRec's init nor HSTU's: the std is the
+    Transformer's for its embedding table, without that paper's sqrt(d) scale going in
+    (CURRICULUM, Differences). Both inits are far below PyTorch's default for an embedding
+    table, N(0, 1), which trains much more slowly (DETAILS.md, "Why embedding tables start
+    small"). LayerNorm weights start at 1 and biases at 0; the padding row stays zero.
 
     The call is trunc_normal_, but nothing is cut: its default cutoffs, a=-2 and b=2, are absolute
     values, not multiples of std. At std 1/sqrt(50) = 0.14 they sit 14 std out, so this is a plain

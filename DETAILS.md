@@ -105,6 +105,67 @@ train_v4.main()
 
 </details>
 
+## v7 with the SASRec authors' init
+
+v1-v3 start the way the SASRec authors' code does. v4-v7 draw every weight from one normal with std 1/sqrt(d) and don't scale the item embeddings ([CURRICULUM, Differences](CURRICULUM.md#differences)). The attention and feed-forward weights get the same std either way, so what differs is the embedding tables. On ML-1M the two score the same ([CURRICULUM v4](CURRICULUM.md#v4-implementation-refinements)). Here is v7 on ML-20M started each way (8 blocks, 100 epochs, seed 42, one run each on a Modal A10; the first row is the release run at commit `b910df8`, and the second ran at `da1f647`):
+
+| v7 on ML-20M | Item table starts at | Items go in at | Position table starts at | Val HR@10 | Val NDCG@10 | Test HR@10 | Test NDCG@10 |
+|--------------|----------------------|----------------|--------------------------|-----------|-------------|------------|--------------|
+| v7 as written | std 0.0625 | 0.0625 | 0.0625 | 0.3996 | 0.2373 | 0.3656 | 0.2202 |
+| The authors' init | std 0.0086 | 0.138 (× sqrt(d)) | 0.066 | 0.3945 | 0.2347 | 0.3603 | 0.2169 |
+
+The authors' init ends 0.5 points of HR@10 behind, on validation and on test. That is beyond the noise between two single runs, about 0.3 points ([Reading the Metrics](CURRICULUM.md#reading-the-metrics)), and it is one seed of each. On validation the two were level at epochs 10 and 20 (0.3593 against 0.3606 at epoch 20), and the authors' init was 0.4 to 0.6 points behind at every check from epoch 30 on.
+
+The second row starts v7 the way v1-v3 start: both embedding tables and every linear weight are drawn Glorot uniform, and the item embeddings are multiplied by sqrt(d) going in. The relative bias tables, which v1-v3 don't have, start as in v7. So the item table, which the scores read, starts 7 times smaller, and the items go in at twice the size of the positions where v7 has them at the same size. We haven't tested which of the two matters.
+
+This doesn't make std 1/sqrt(d) the better rule everywhere: on HSTU's layer it is 0.9 points behind HSTU's own init ([CURRICULUM v8](CURRICULUM.md#v8-hstu)).
+
+<details>
+<summary>The script that produced the second row</summary>
+
+```python
+# Save as authors_init.py in the repo root. It runs train_v7.py with the SASRec authors' init in place of v4-v7's:
+#   uv run python authors_init.py --dataset ml-20m --device cuda
+import sys
+
+import torch.nn as nn
+
+import train_v7
+from sasrec.model import SASRec
+
+sys.argv += ["--checkpoint-dir", "checkpoints/authors-init"]  # its own folder, so it never resumes a run of v7
+build, forward = SASRec.__init__, SASRec.forward
+
+
+def build_with_authors_init(self, *args, **kwargs):
+    build(self, *args, **kwargs)
+    # Glorot uniform on both embedding tables and every linear layer, as in v1-v3 (the biases already start at
+    # zero). The relative bias tables, which v1-v3 don't have, keep v7's init.
+    tables = [self.item_embedding_table] + ([self.position_embedding_table] if self.abs_pos_emb else [])
+    for module in self.modules():
+        if isinstance(module, nn.Linear) or any(module is table for table in tables):
+            nn.init.xavier_uniform_(module.weight)
+    self.item_embedding_table.weight.data[0].zero_()  # the padding row stays zero
+
+
+def forward_with_scaled_items(self, x, timestamps=None):
+    # item embeddings are multiplied by sqrt(d) going in. The loss and the evaluation read the table unscaled.
+    scale = self.item_embedding_table.register_forward_hook(
+        lambda module, args, output: output * output.size(-1) ** 0.5
+    )
+    try:
+        return forward(self, x, timestamps)
+    finally:
+        scale.remove()
+
+
+SASRec.__init__ = build_with_authors_init
+SASRec.forward = forward_with_scaled_items
+train_v7.main()
+```
+
+</details>
+
 ## A stray weight in the v4-v7 init
 
 v4-v7 draw their starting weights with `nn.init.trunc_normal_(weight, std=1/sqrt(d))` and leave the cutoffs at their defaults, -2 and 2. Those are absolute values, 14 std out at dim 50 and 32 at dim 256, so nothing is cut and the weights are a plain normal, with one exception. The function turns a uniform draw into a normal one, and about one float32 draw in 20 million is exactly the lowest value the uniform can take. That draw maps to minus infinity and is clamped to the lower cutoff, so the weight starts at exactly -2.

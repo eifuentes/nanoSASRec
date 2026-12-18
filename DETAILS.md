@@ -118,7 +118,18 @@ The authors' init ends 0.5 points of HR@10 behind, on validation and on test. Th
 
 The second row starts v7 the way v1-v3 start: both embedding tables and every linear weight are drawn Glorot uniform, and the item embeddings are multiplied by sqrt(d) going in. The relative bias tables, which v1-v3 don't have, start as in v7. So the item table, which the scores read, starts 7 times smaller, and the items go in at twice the size of the positions where v7 has them at the same size. We haven't tested which of the two matters.
 
-Half a point matters when v7 is compared with HSTU. v8, HSTU's layer with v7's loss, scores 0.3913 on validation and 0.3582 on test. That is 0.8 and 0.7 points behind v7 as written, and 0.3 and 0.2 behind v7 with the authors' init, at the edge of the noise on validation and inside it on test. Under v9's recipe, where SASRec's block leads HSTU's by 0.45 points over three seeds, we haven't measured the authors' init.
+Half a point matters when v7 is compared with HSTU. v8, HSTU's layer with v7's loss, scores 0.3913 on validation and 0.3582 on test. That is 0.8 and 0.7 points behind v7 as written, and 0.3 and 0.2 behind v7 with the authors' init, at the edge of the noise on validation and inside it on test.
+
+Under v9's recipe (`--negatives position --temperature 0.05 --l2-norm`), where SASRec's block leads HSTU's by 0.45 points over three seeds, the gap goes away. Here is the same script with those three flags, one run at commit `06cf12e`, against the release runs at `b910df8` (8 blocks, 100 epochs):
+
+| v7 + v9's recipe on ML-20M | Val HR@10 | Test HR@10 | Test NDCG@10 |
+|----------------------------|-----------|------------|--------------|
+| v7 as written, seed 42 | 0.4080 | 0.3713 | 0.2259 |
+| v7 as written, mean of seeds 42-44 | 0.4086 | 0.3722 | 0.2273 |
+| The authors' init, seed 42 | 0.4087 | 0.3728 | 0.2274 |
+| v9 (HSTU), mean of seeds 42-44 | 0.4043 | 0.3676 | 0.2244 |
+
+The authors' init lands within 0.15 points of v7 as written on every metric, a tie, and next to the mean of its three seeds. It is 0.5 points of test HR@10 and 0.3 of NDCG@10 ahead of v9's mean, beyond the noise for one run against a mean of three (about 0.26 points of HR@10). So under the recipe, the lead of SASRec's block over HSTU's doesn't come from v4-v7's init. On validation the authors' init was ahead early (0.35 points at epoch 10, 0.18 at epoch 50) and within 0.1 from epoch 60 on. We haven't tested why the recipe removes the gap.
 
 The rule isn't better everywhere: on HSTU's layer it is 0.9 points behind HSTU's own init ([CURRICULUM v8](CURRICULUM.md#v8-hstu)).
 

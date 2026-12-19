@@ -21,6 +21,10 @@ The method, for runs A and B (v6+ scripts) on the same data:
        A run is "ahead" when the gap is more than 2 of those (about a 95% interval); otherwise
        the two "tie".
 
+A checkpoint stores weights, not the code that reads them, so a run from older code whose model
+computed something else can load without error and score wrong. Compare such a run with the code
+that trained it (DETAILS.md, Checkpoints).
+
 Use validation for design decisions (which flags to keep) and test only to describe the gaps a
 table reports, never to pick anything.
 
@@ -74,7 +78,6 @@ def build_model(script: str, args: argparse.Namespace, num_items: int) -> torch.
             rel_time_bias=args.rel_time_bias,
             abs_pos_emb=args.abs_pos_emb,
             input_norm=args.input_norm,
-            init=args.init,
             residual_gate=args.residual_gate,
             norm_affine=args.norm_affine,
             phi1=args.phi1,

@@ -43,7 +43,6 @@ MODELS = {
         **SIZE,
         abs_pos_emb=False,
         input_norm=False,
-        init="sasrec",
         residual_gate="rezero",
         norm_affine=True,
         phi1="swish-layernorm",
@@ -216,6 +215,78 @@ def test_v1_to_v3_start_from_the_sasrec_authors_init(script):
         model(x)
         expected = model.item_embedding_table(x) * dim**0.5 + model.position_embedding_table.weight
     assert torch.allclose(seen[0], expected)
+
+
+# v4 to v7 at ML-1M's size: train_v4.py's own copy, v6 (ReZero) and v7 (ReZero and the relative bias)
+V4_TO_V7 = {
+    "train_v4": lambda: train_v4.SASRec(3_416, max_seq_len=200, dropout_rate=0.0, embedding_dim=50),
+    "v6": lambda: SASRec(3_416, 200, dropout_rate=0.0, embedding_dim=50, residual_gate="rezero"),
+    "v7": lambda: SASRec(
+        3_416,
+        200,
+        dropout_rate=0.0,
+        embedding_dim=50,
+        residual_gate="rezero",
+        rel_pos_bias="per-distance",
+        rel_time_bias="log128",
+    ),
+}
+
+
+@pytest.mark.parametrize("version", V4_TO_V7)
+def test_v4_to_v7_start_from_hstus_embedding_init(version):
+    # HSTU's init for the embedding tables and v7's bias tables; Glorot uniform and zero biases for linear layers
+    torch.manual_seed(0)
+    model = V4_TO_V7[version]().eval()
+    items = model.item_embedding_table.weight
+    # std 0.02, cut at 2 std, which leaves a std of about 0.88 * 0.02
+    assert abs(items[1:].std().item() - 0.88 * 0.02) < 0.001
+    assert items.abs().max() <= 0.04
+    assert torch.all(items[0] == 0)  # padding
+    # positions: Xavier normal, std sqrt(2 / (rows + columns)) = 0.09 here
+    positions = model.position_embedding_table.weight
+    assert abs(positions.std().item() - (2 / sum(positions.shape)) ** 0.5) < 0.005
+    for name, weight in model.named_parameters():
+        if name.endswith("proj.weight") or (".ffn." in name and name.endswith("weight")):
+            # Glorot uniform: nothing outside sqrt(6 / (rows + columns)), and a uniform's std is its bound / sqrt(3)
+            bound = (6 / sum(weight.shape)) ** 0.5
+            assert weight.abs().max() <= bound, name
+            assert abs(weight.std().item() - bound / 3**0.5) < 0.1 * bound, name
+        if name.endswith("bias") and "norm" not in name:
+            assert torch.all(weight == 0), name
+    if version == "v7":
+        position_table, time_table = model.relative_bias.children()
+        assert abs(position_table.weight.std().item() - 0.02) < 0.006
+        assert abs(time_table.weight.std().item() - 0.02) < 0.006
+
+    # the item embeddings are multiplied by sqrt(dim) going in; positions count back from the last slot
+    seen = []
+    model.dropout_embedding.register_forward_pre_hook(lambda module, args: seen.append(args[0]))
+    x = torch.randint(1, 3_417, (2, 199))
+    timestamps = torch.cumsum(torch.randint(0, 100, (2, 200)), dim=1)
+    with torch.no_grad():
+        if version == "v7":
+            model(x, timestamps)
+        else:
+            model(x)
+        expected = model.item_embedding_table(x) * 50**0.5 + positions.flip(0)
+    assert torch.allclose(seen[0], expected)
+
+
+def test_v4_model_is_the_shared_model_without_a_gate():
+    # train_v4.py keeps its own copy of the model v6+ import. From the same seed the two must start
+    # from the same weights and compute the same output, so neither copy's init or forward pass drifts.
+    torch.manual_seed(0)
+    own = train_v4.SASRec(NUM_ITEMS, MAX_LEN, **SIZE).eval()
+    torch.manual_seed(0)
+    shared = SASRec(NUM_ITEMS, MAX_LEN, **SIZE).eval()
+    own_weights, shared_weights = own.state_dict(), shared.state_dict()
+    assert list(own_weights) == list(shared_weights)
+    for name, weight in own_weights.items():
+        assert torch.equal(weight, shared_weights[name]), name
+    items, _ = _inputs()
+    with torch.no_grad():
+        assert torch.equal(own(items), shared(items))
 
 
 @pytest.mark.parametrize(

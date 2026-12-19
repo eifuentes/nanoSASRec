@@ -13,10 +13,10 @@ Compared with SASRec's block:
     - a LayerNorm after attention keeps the unnormalized output in range
     - the U gate replaces the feed-forward network. U is computed from the block's input, like
       the gate in eSASRec's layer (CURRICULUM v6), so there is no ReZero by default
-    - the input is item_embedding * sqrt(d) plus learned absolute positions, and the
-      relative bias (bias.py) is learned per layer and shared across heads
+    - the absolute positions count forward from the oldest item, where SASRec's count back
+      from the newest, and the relative bias (bias.py) is learned per layer and shared across heads
 
-Six details are arguments, so each can be switched to an alternative and tested on its own
+Five details are arguments, so each can be switched to an alternative and tested on its own
 (CURRICULUM v8, which also lists four more that made no difference and have no argument). The
 defaults are HSTU's, except that the model ends in a LayerNorm until v9 replaces it with L2
 normalization.
@@ -34,11 +34,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
-from .sasrec import init_weights
+from .bias import HSTU_INIT_STD, PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
+from .sasrec import init_embeddings
 
-# HSTU's init: std 0.02 for the item embeddings, the UVQK projection and the relative bias
-HSTU_INIT_STD = 0.02
 # HSTU's LayerNorm epsilon
 HSTU_NORM_EPS = 1e-6
 
@@ -179,7 +177,7 @@ class HSTU(nn.Module):
         rel_pos_bias, rel_time_bias: the relative bias (bias.py), learned per layer and shared by
             its heads; "none" turns either off
         abs_pos_emb: add learned absolute position embeddings to the input
-        input_norm, init, residual_gate, norm_affine, phi1: single details that can be switched
+        input_norm, residual_gate, norm_affine, phi1: single details that can be switched
             to an alternative (train_v8.py flags, CURRICULUM v8)
         final_norm: end in a LayerNorm (v8). v9 turns it off and L2-normalizes in the loss instead.
     """
@@ -196,7 +194,6 @@ class HSTU(nn.Module):
         rel_time_bias: TimeBias = "log128",
         abs_pos_emb: bool = True,
         input_norm: bool = True,
-        init: Literal["hstu", "sasrec"] = "hstu",
         residual_gate: Literal["none", "rezero"] = "none",
         norm_affine: bool = False,
         phi1: Literal["silu", "swish-layernorm"] = "silu",
@@ -209,7 +206,6 @@ class HSTU(nn.Module):
         self.embedding_dim = embedding_dim
         self.rel_time_bias = rel_time_bias
         self.abs_pos_emb = abs_pos_emb
-        self.init_scheme = init
 
         # item embeddings: +1 because item IDs are 1-indexed and index 0 is reserved for padding
         self.item_embedding_table = nn.Embedding(
@@ -257,26 +253,15 @@ class HSTU(nn.Module):
         self.register_buffer("causal_mask", mask)
 
     def _init_weights(self):
-        if self.init_scheme == "sasrec":
-            # the alternative: v4's init, std 1/sqrt(d) everywhere, and no input scaling
-            self.apply(lambda m: init_weights(m, self.embedding_dim))
-            return
-        # HSTU's init (the module defaults cover the LayerNorms and the output projection's bias)
-        # item embeddings: truncated normal, std 0.02, cut at 2 std
-        nn.init.trunc_normal_(
-            self.item_embedding_table.weight, std=HSTU_INIT_STD, a=-2 * HSTU_INIT_STD, b=2 * HSTU_INIT_STD
-        )
-        self.item_embedding_table.weight.data[0].zero_()  # padding
-        if self.abs_pos_emb:
-            # HSTU re-initializes the input's position embeddings with Xavier normal
-            nn.init.xavier_normal_(self.position_embedding_table.weight)
+        # HSTU's init (the module defaults cover the LayerNorms and the output projection's bias).
+        # The embeddings start as in v4-v7: items at std 0.02, cut at 2 std, and positions at Xavier normal
+        init_embeddings(self.item_embedding_table, self.position_embedding_table if self.abs_pos_emb else None)
         for module in self.modules():
             if isinstance(module, HSTULayer):
                 nn.init.normal_(module.uvqk_proj.weight, std=HSTU_INIT_STD)
                 nn.init.xavier_uniform_(module.out_proj.weight)
             elif isinstance(module, RelativeAttentionBias):
-                for table in module.children():
-                    nn.init.normal_(table.weight, std=HSTU_INIT_STD)
+                module.init_weights()  # std 0.02, as in v7
 
     def forward(
         self,
@@ -305,11 +290,10 @@ class HSTU(nn.Module):
 
         # convert item IDs to dense vectors
         h = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
-        if self.init_scheme == "hstu":
-            # HSTU scales the item embeddings by sqrt(d): with std 0.02 (0.018 after the cut at
-            # 2 std) and d = 256 they enter the residual stream at about 0.28 per feature, large
-            # next to each layer's first outputs
-            h = h * math.sqrt(self.embedding_dim)
+        # HSTU scales the item embeddings by sqrt(d), as v1-v7 do: with std 0.02 (0.018 after the
+        # cut at 2 std) and d = 256 they enter the residual stream at about 0.28 per feature, large
+        # next to each layer's first outputs
+        h = h * math.sqrt(self.embedding_dim)
         if self.abs_pos_emb:
             # forward positions: 0 is the oldest item the model reads. HSTU's sequences are padded
             # on the right, so counting from the first real item gives the same positions.

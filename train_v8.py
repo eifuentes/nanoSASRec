@@ -8,11 +8,14 @@ relative bias idea and v7's loss:
     - the U(X) gate replaces the feed-forward network, and serves as the block's gate, so
       there is no ReZero
     - φ1 = SiLU on one combined UVQK projection of the LayerNorm-ed block input
-    - HSTU's input (item embedding x sqrt(d) + absolute positions), init, dropout placement,
-      and relative bias (one value per distance, log128 time buckets, per layer, shared
-      across heads)
+    - HSTU's init for the layer's own weights, its dropout placement, and absolute positions
+      counted forward from each user's oldest item (v4-v7 count back from the newest)
+    - the relative bias learned per layer and shared across heads (v7's is learned per head
+      and shared by every block)
+v4-v7 already scale the item embeddings by sqrt(d) and start the embedding tables as HSTU does,
+and v7's bias tables start as HSTU's, so none of that changes here.
 
-Six details have a flag that switches them to an alternative, so each can be tested on its own
+Five details have a flag that switches them to an alternative, so each can be tested on its own
 (CURRICULUM v8, which also lists four more that made no difference and have no flag). One choice
 stays nanoSASRec's: the model ends in a LayerNorm until v9.
 
@@ -93,13 +96,6 @@ def main():
         default=True,
         help="LayerNorm the block input before the UVQK projection, as HSTU does (--no-input-norm projects the raw "
         "residual stream; it diverges at 8 blocks, CURRICULUM v8)",
-    )
-    parser.add_argument(
-        "--init",
-        type=str,
-        default="hstu",
-        choices=["hstu", "sasrec"],
-        help="hstu: HSTU's init (std 0.02, item embeddings x sqrt(d)). sasrec: std 1/sqrt(d), no scaling (v4)",
     )
     parser.add_argument(
         "--residual-gate",
@@ -214,7 +210,6 @@ def main():
         rel_time_bias=args.rel_time_bias,
         abs_pos_emb=args.abs_pos_emb,
         input_norm=args.input_norm,
-        init=args.init,
         residual_gate=args.residual_gate,
         norm_affine=args.norm_affine,
         phi1=args.phi1,

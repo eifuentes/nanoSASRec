@@ -79,17 +79,16 @@ def test_padding_changes_nothing():
         assert torch.allclose(model(items, timestamps), model(padded, padded_ts)[:, 4:], atol=1e-5)
 
 
-@pytest.mark.parametrize("init, scale", [("hstu", 16.0), ("sasrec", 1.0)])
-def test_hstu_scales_item_embeddings_by_sqrt_dim(init, scale):
-    # HSTU's init multiplies the item embeddings by sqrt(dim) = 16 before the first layer; v4-v7's ("sasrec") doesn't
+def test_hstu_scales_item_embeddings_by_sqrt_dim():
+    # HSTU multiplies the item embeddings by sqrt(dim) = 16 before the first layer
     # no position embeddings, so the first layer reads the items alone
-    model = HSTU(NUM_ITEMS, 9, 0.0, 256, num_blocks=1, num_heads=8, init=init, abs_pos_emb=False).eval()
+    model = HSTU(NUM_ITEMS, 9, 0.0, 256, num_blocks=1, num_heads=8, abs_pos_emb=False).eval()
     seen = []
     model.hstu_layers[0].register_forward_pre_hook(lambda layer, args, kwargs: seen.append(args[0]), with_kwargs=True)
     items = torch.randint(1, NUM_ITEMS + 1, (2, 8))
     with torch.no_grad():
         model(items, torch.cumsum(torch.randint(0, 100, (2, 9)), dim=1))
-        assert torch.allclose(seen[0], model.item_embedding_table(items) * scale)
+        assert torch.allclose(seen[0], model.item_embedding_table(items) * 16.0)
 
 
 def test_hstu_init():
@@ -101,6 +100,11 @@ def test_hstu_init():
     assert items.abs().max() <= 0.04  # truncated at 2 std
     assert torch.all(model.item_embedding_table.weight[0] == 0)  # padding
     assert abs(model.hstu_layers[0].uvqk_proj.weight.std().item() - 0.02) < 0.002
+    # positions: Xavier normal, std sqrt(2 / (rows + columns)); the relative bias tables: std 0.02
+    positions = model.position_embedding_table.weight
+    assert abs(positions.std().item() - (2 / sum(positions.shape)) ** 0.5) < 0.005
+    for table in model.hstu_layers[0].relative_bias.children():
+        assert abs(table.weight.std().item() - 0.02) < 0.006
     # HSTU's LayerNorms in the layer have no learned scale or shift
     assert model.hstu_layers[0].input_norm.weight is None
     # no ReZero: the U gate does the gating
@@ -122,7 +126,6 @@ def test_rezero_switch_starts_each_layer_as_a_pass_through():
     "change",
     [
         {"residual_gate": "rezero"},
-        {"init": "sasrec"},
         {"norm_affine": True},
         {"input_norm": False},
         {"abs_pos_emb": False},

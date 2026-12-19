@@ -9,7 +9,7 @@ pre-LayerNorm Transformer blocks:
     x = x + Dropout(FFN(LayerNorm(x)))               a two-layer network applied per position
 
 On top of v1-v3's model (Kang & McAuley 2018):
-    - Weight init: one normal with std 1/sqrt(d) for every weight, and no scale on the item embeddings (v4)
+    - Embedding tables that start as HSTU's do, the same on every dataset (v4, Zhai et al. 2024)
     - Reversed position embeddings: position 0 is the most recent item (v4, after Huang 2025)
     - Dropout on the attention weights, as most Transformer implementations do (v4)
     - A configurable feed-forward size and activation (v4)
@@ -20,6 +20,7 @@ References:
     - Kang & McAuley, ICDM 2018 (arxiv: 1808.09781) - SASRec
     - Huang, 2025 (arxiv: 2504.09596) - positions counted back from the predicted item
     - Bachlechner et al., UAI 2021 (arxiv: 2003.04887) - ReZero
+    - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU: the embedding init, and the relative bias (bias.py)
 """
 
 import math
@@ -28,42 +29,38 @@ from typing import Literal, Optional
 import torch
 import torch.nn as nn
 
-from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
+from .bias import HSTU_INIT_STD, PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
 
 
-def init_weights(module: nn.Module, embedding_dim: int):
-    """Normal init with std 1/sqrt(d), for embeddings and linear layers.
+def init_weights(module: nn.Module):
+    """Glorot uniform for linear layers, with zero biases, as in v1-v3.
 
-    One rule for every weight, where v1-v3 follow the SASRec authors' code (Glorot uniform, item
-    embeddings scaled by sqrt(d)). For a d x d linear layer the two give the same std; the
-    embedding tables start larger here, and nothing is scaled going in. On ML-1M the two score
-    the same (CURRICULUM v4); on ML-20M, v7 started the authors' way ends half a point of HR@10
-    behind (DETAILS.md, "v7 with the SASRec authors' init"). This rule is neither SASRec's init
-    nor HSTU's: the std is the Transformer's for its embedding table, without that paper's
-    sqrt(d) scale going in (CURRICULUM, Differences). Both inits are far below PyTorch's default
-    for an embedding table, N(0, 1), which trains much more slowly (DETAILS.md, "Why embedding
-    tables start small"). LayerNorm weights start at 1 and biases at 0; the padding row stays
-    zero.
-
-    The call is trunc_normal_, but nothing is cut: its default cutoffs, a=-2 and b=2, are absolute
-    values, not multiples of std. At std 1/sqrt(50) = 0.14 they sit 14 std out, so this is a plain
-    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std, as hstu.py does.) One
-    exception: about one draw in 20 million lands exactly on the lower cutoff, so a model with
-    millions of weights can start with a single weight at -2 (DETAILS.md, "A stray weight in the
-    v4-v7 init").
+    LayerNorm keeps PyTorch's default (weight 1, bias 0). The embedding tables are started by
+    init_embeddings, and v7's bias tables by RelativeAttentionBias.init_weights.
     """
-    std = 1.0 / (embedding_dim**0.5)
-    if isinstance(module, nn.Embedding):
-        nn.init.trunc_normal_(module.weight, std=std)
-        if module.padding_idx is not None:
-            module.weight.data[module.padding_idx].zero_()
-    elif isinstance(module, nn.Linear):
-        nn.init.trunc_normal_(module.weight, std=std)
+    if isinstance(module, nn.Linear):
+        nn.init.xavier_uniform_(module.weight)
         if module.bias is not None:
             nn.init.zeros_(module.bias)
-    elif isinstance(module, nn.LayerNorm) and module.elementwise_affine:
-        nn.init.ones_(module.weight)
-        nn.init.zeros_(module.bias)
+
+
+def init_embeddings(item_table: nn.Embedding, position_table: Optional[nn.Embedding] = None):
+    """HSTU's embedding init (Zhai et al. 2024), the same in v4-v7 and v8+.
+
+    Items: a normal with std 0.02, cut at 2 std (which leaves a std of 0.018), and a zero padding
+    row. The model multiplies them by sqrt(d) going in, as v1-v3 and HSTU do, and scores items
+    against the unscaled table. Positions: Xavier normal.
+
+    v1-v3 start both tables with Glorot uniform, TensorFlow's default in the SASRec authors' code,
+    whose std depends on the catalog size: 0.024 for the items on ML-1M, 0.0086 on ML-20M. HSTU's
+    std is the same on every dataset. Both are far below PyTorch's default for an embedding table,
+    N(0, 1), which trains much more slowly (DETAILS.md, "Why embedding tables start small").
+    """
+    nn.init.trunc_normal_(item_table.weight, std=HSTU_INIT_STD, a=-2 * HSTU_INIT_STD, b=2 * HSTU_INIT_STD)
+    if item_table.padding_idx is not None:
+        item_table.weight.data[item_table.padding_idx].zero_()
+    if position_table is not None:
+        nn.init.xavier_normal_(position_table.weight)
 
 
 class SelfAttention(nn.Module):
@@ -327,8 +324,11 @@ class SASRec(nn.Module):
                 for _ in range(num_blocks)
             ]
         )
-        # normal init with std 1/sqrt(d) (init_weights explains why nothing is truncated)
-        self.apply(lambda m: init_weights(m, embedding_dim))
+        # Glorot for the linear layers, then HSTU's init for the embeddings and the relative bias
+        self.apply(init_weights)
+        init_embeddings(self.item_embedding_table, self.position_embedding_table if abs_pos_emb else None)
+        if self.relative_bias is not None:
+            self.relative_bias.init_weights()
         # create boolean mask to protect causality in forward pass
         # aka each position not having scores associated with positions to the right of it
         # NOTE: do not need to add other 2 dimensions to `ones` creation due to broadcasting in masked_fill later
@@ -357,8 +357,12 @@ class SASRec(nn.Module):
             raise ValueError(
                 "this model has a time bias, so it needs timestamps (or build it with rel_time_bias='none')"
             )
-        # convert item IDs to dense vectors
+        # convert item IDs to dense vectors and scale them by sqrt(d), as v1-v3 and HSTU do (after
+        # Vaswani et al. 2017). The item table starts at std 0.018 (init_embeddings), so the items
+        # go in at 0.12 per feature at d = 50 and 0.28 at d = 256, against 0.09 and 0.066 for the
+        # positions. Items are scored against the unscaled table.
         x = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
+        x = x * math.sqrt(x.size(-1))
 
         if self.abs_pos_emb:
             # convert item positions to dense vectors

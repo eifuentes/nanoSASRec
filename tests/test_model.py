@@ -1,5 +1,5 @@
 """Tests for the model pieces v4+ are built from (train_v4.py's own copy, and the shared sasrec/ package),
-and for how v1-v3's model starts.
+and for how each version's model starts.
 """
 
 import pytest
@@ -271,6 +271,26 @@ def test_v4_to_v7_start_from_hstus_embedding_init(version):
             model(x)
         expected = model.item_embedding_table(x) * 50**0.5 + positions.flip(0)
     assert torch.allclose(seen[0], expected)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: train_v4.SASRec(300, 50, dropout_rate=0.0, embedding_dim=32, num_heads=2),
+        lambda: SASRec(300, 50, 0.0, 32, num_heads=2, rel_pos_bias="per-distance", rel_time_bias="log128"),
+        lambda: HSTU(300, 50, 0.0, 32, num_heads=2),
+    ],
+    ids=["train_v4", "sasrec", "hstu"],
+)
+def test_no_embedding_table_keeps_pytorchs_default_init(build):
+    # PyTorch starts an nn.Embedding at N(0, 1), which trains much more slowly (DETAILS.md, "Why embedding
+    # tables start small"). Each model starts its tables by name, so a table added later could be missed:
+    # every table must start well below that default (the largest here is the positions', at 0.16).
+    torch.manual_seed(0)
+    tables = [(name, module) for name, module in build().named_modules() if isinstance(module, torch.nn.Embedding)]
+    assert len(tables) >= 2
+    for name, table in tables:
+        assert table.weight.std() < 0.5, name
 
 
 def test_v4_model_is_the_shared_model_without_a_gate():

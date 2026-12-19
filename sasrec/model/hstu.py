@@ -34,8 +34,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .bias import HSTU_INIT_STD, PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
-from .sasrec import init_embeddings
+from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
+from .init import HSTU_INIT_STD, init_embeddings, init_relative_bias
 
 # HSTU's LayerNorm epsilon
 HSTU_NORM_EPS = 1e-6
@@ -254,14 +254,15 @@ class HSTU(nn.Module):
 
     def _init_weights(self):
         # HSTU's init (the module defaults cover the LayerNorms and the output projection's bias).
-        # The embeddings start as in v4-v7: items at std 0.02, cut at 2 std, and positions at Xavier normal
+        # The embedding and bias tables start through the functions v4-v7 use (init.py): items at
+        # std 0.02 cut at 2 std, positions at Xavier normal, bias tables at std 0.02
         init_embeddings(self.item_embedding_table, self.position_embedding_table if self.abs_pos_emb else None)
         for module in self.modules():
             if isinstance(module, HSTULayer):
                 nn.init.normal_(module.uvqk_proj.weight, std=HSTU_INIT_STD)
                 nn.init.xavier_uniform_(module.out_proj.weight)
             elif isinstance(module, RelativeAttentionBias):
-                module.init_weights()  # std 0.02, as in v7
+                init_relative_bias(module)
 
     def forward(
         self,

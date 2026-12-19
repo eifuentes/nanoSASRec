@@ -9,7 +9,7 @@ pre-LayerNorm Transformer blocks:
     x = x + Dropout(FFN(LayerNorm(x)))               a two-layer network applied per position
 
 On top of v1-v3's model (Kang & McAuley 2018):
-    - Embedding tables that start as HSTU's do, the same on every dataset (v4, Zhai et al. 2024)
+    - Embedding tables that start as HSTU's do, the same on every dataset (v4, Zhai et al. 2024, init.py)
     - Reversed position embeddings: position 0 is the most recent item (v4, after Huang 2025)
     - Dropout on the attention weights, as most Transformer implementations do (v4)
     - A configurable feed-forward size and activation (v4)
@@ -20,7 +20,7 @@ References:
     - Kang & McAuley, ICDM 2018 (arxiv: 1808.09781) - SASRec
     - Huang, 2025 (arxiv: 2504.09596) - positions counted back from the predicted item
     - Bachlechner et al., UAI 2021 (arxiv: 2003.04887) - ReZero
-    - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU: the embedding init, and the relative bias (bias.py)
+    - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU: the embedding init (init.py) and the relative bias (bias.py)
 """
 
 import math
@@ -29,38 +29,20 @@ from typing import Literal, Optional
 import torch
 import torch.nn as nn
 
-from .bias import HSTU_INIT_STD, PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
+from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
+from .init import init_embeddings, init_relative_bias
 
 
 def init_weights(module: nn.Module):
     """Glorot uniform for linear layers, with zero biases, as in v1-v3.
 
-    LayerNorm keeps PyTorch's default (weight 1, bias 0). The embedding tables are started by
-    init_embeddings, and v7's bias tables by RelativeAttentionBias.init_weights.
+    LayerNorm keeps PyTorch's default (weight 1, bias 0). The embedding tables and v7's bias tables
+    are started in init.py.
     """
     if isinstance(module, nn.Linear):
         nn.init.xavier_uniform_(module.weight)
         if module.bias is not None:
             nn.init.zeros_(module.bias)
-
-
-def init_embeddings(item_table: nn.Embedding, position_table: Optional[nn.Embedding] = None):
-    """HSTU's embedding init (Zhai et al. 2024), the same in v4-v7 and v8+.
-
-    Items: a normal with std 0.02, cut at 2 std (which leaves a std of 0.018), and a zero padding
-    row. The model multiplies them by sqrt(d) going in, as v1-v3 and HSTU do, and scores items
-    against the unscaled table. Positions: Xavier normal.
-
-    v1-v3 start both tables with Glorot uniform, TensorFlow's default in the SASRec authors' code,
-    whose std depends on the catalog size: 0.024 for the items on ML-1M, 0.0086 on ML-20M. HSTU's
-    std is the same on every dataset. Both are far below PyTorch's default for an embedding table,
-    N(0, 1), which trains much more slowly (DETAILS.md, "Why embedding tables start small").
-    """
-    nn.init.trunc_normal_(item_table.weight, std=HSTU_INIT_STD, a=-2 * HSTU_INIT_STD, b=2 * HSTU_INIT_STD)
-    if item_table.padding_idx is not None:
-        item_table.weight.data[item_table.padding_idx].zero_()
-    if position_table is not None:
-        nn.init.xavier_normal_(position_table.weight)
 
 
 class SelfAttention(nn.Module):
@@ -324,11 +306,11 @@ class SASRec(nn.Module):
                 for _ in range(num_blocks)
             ]
         )
-        # Glorot for the linear layers, then HSTU's init for the embeddings and the relative bias
+        # Glorot for the linear layers, then HSTU's init for the embeddings and the relative bias (init.py)
         self.apply(init_weights)
         init_embeddings(self.item_embedding_table, self.position_embedding_table if abs_pos_emb else None)
         if self.relative_bias is not None:
-            self.relative_bias.init_weights()
+            init_relative_bias(self.relative_bias)
         # create boolean mask to protect causality in forward pass
         # aka each position not having scores associated with positions to the right of it
         # NOTE: do not need to add other 2 dimensions to `ones` creation due to broadcasting in masked_fill later

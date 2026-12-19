@@ -43,10 +43,6 @@ TIME_BIASES = get_args(TimeBias)
 NUM_LOG_TIME_BUCKETS = 128
 LOG_TIME_BUCKET_WIDTH = 0.301
 
-# HSTU's init std (Zhai et al. 2024): for the bias tables here, the item embeddings of v4+
-# (sasrec.py) and HSTU's UVQK projection (hstu.py)
-HSTU_INIT_STD = 0.02
-
 
 def bucket_log_time(relative_timestamps: torch.Tensor, num_buckets: int = NUM_LOG_TIME_BUCKETS) -> torch.Tensor:
     """Convert time gaps (seconds) to log128 bucket indices: floor(ln(gap) / 0.301).
@@ -143,15 +139,6 @@ class RelativeAttentionBias(nn.Module):
             # negative distances are future keys, masked anyway; clamp them to row 0
             buckets = distances.clamp(min=0)
             self.register_buffer("position_buckets", buckets, persistent=False)
-
-    def init_weights(self):
-        """Start every table from a normal with std 0.02, as HSTU does.
-
-        The model calls this once all its modules are built (v7 and v8+ both do). Moving it into
-        __init__ would change the order of the random draws, and with it every seeded result.
-        """
-        for table in self.children():
-            nn.init.normal_(table.weight, std=HSTU_INIT_STD)
 
     def forward(self, seq_len: int, time_buckets: Optional[torch.Tensor] = None) -> Optional[torch.Tensor]:
         """Bias for every (query, key) pair.

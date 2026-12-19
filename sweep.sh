@@ -2,7 +2,7 @@
 # sweep.sh - Launch the runs behind the README's results table and CURRICULUM's results tables on Modal
 # (ML-20M, and v4 on ML-1M). Older ablations that cite their own commit, v1-v3 and the v11 appendix aren't here.
 #
-# Usage: bash sweep.sh                # launch every run
+# Usage: bash sweep.sh                # launch every run, each from scratch
 #        bash sweep.sh --new          # only v4-v7, whose init changed in 1.0.0; v8-v10 carry over from v0.5.0
 #        bash sweep.sh --dry-run      # print the numbered list instead of launching
 #        bash sweep.sh --from 2       # start at run 2 (1-based), e.g. after launching run 1 by hand as a warm-up
@@ -73,7 +73,8 @@ NEW=(
 )
 
 # Carried over from v0.5.0, seed 42 unless noted. v8-v10 run HSTU's layer, which starts and trains
-# exactly as it did in v0.5.0, so these weren't rerun for 1.0.0.
+# exactly as it did in v0.5.0, so these weren't rerun for 1.0.0: their results come from the v0.5.0
+# runs, whose checkpoints are in checkpoints/v1.0.0. Launched from here, they train again from scratch.
 CARRIED=(
     # v10: HSTU at 16 and 4 blocks
     "python -u train_v9.py --dataset ml-20m --blocks 16 $CKPT"

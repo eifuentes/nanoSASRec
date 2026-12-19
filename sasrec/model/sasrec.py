@@ -9,7 +9,7 @@ pre-LayerNorm Transformer blocks:
     x = x + Dropout(FFN(LayerNorm(x)))               a two-layer network applied per position
 
 On top of v1-v3's model (Kang & McAuley 2018):
-    - Embedding tables that start as HSTU's do, the same on every dataset (v4, Zhai et al. 2024, init.py)
+    - Embedding tables that start as HSTU's do, the same on every dataset (v4, Zhai et al. 2024, initialization.py)
     - Reversed position embeddings: position 0 is the most recent item (v4, after Huang 2025)
     - Dropout on the attention weights, as most Transformer implementations do (v4)
     - A configurable feed-forward size and activation (v4)
@@ -20,7 +20,7 @@ References:
     - Kang & McAuley, ICDM 2018 (arxiv: 1808.09781) - SASRec
     - Huang, 2025 (arxiv: 2504.09596) - positions counted back from the predicted item
     - Bachlechner et al., UAI 2021 (arxiv: 2003.04887) - ReZero
-    - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU: the embedding init (init.py) and the relative bias (bias.py)
+    - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU: the embedding init (initialization.py) and the relative bias (bias.py)
 """
 
 import math
@@ -30,14 +30,14 @@ import torch
 import torch.nn as nn
 
 from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, time_gaps
-from .init import init_embeddings, init_relative_bias
+from .initialization import init_embeddings, init_relative_bias
 
 
 def init_weights(module: nn.Module):
     """Glorot uniform for linear layers, with zero biases, as in v1-v3.
 
     LayerNorm keeps PyTorch's default (weight 1, bias 0). The embedding tables and v7's bias tables
-    are started in init.py.
+    are started in initialization.py.
     """
     if isinstance(module, nn.Linear):
         nn.init.xavier_uniform_(module.weight)
@@ -312,7 +312,7 @@ class SASRec(nn.Module):
                 for _ in range(num_blocks)
             ]
         )
-        # Glorot for the linear layers, then HSTU's init for the embeddings and the relative bias (init.py)
+        # Glorot for the linear layers, then HSTU's init for the embeddings and the relative bias (initialization.py)
         self.apply(init_weights)
         init_embeddings(self.item_embedding_table, self.position_embedding_table if abs_pos_emb else None)
         if self.relative_bias is not None:

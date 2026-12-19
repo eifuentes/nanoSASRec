@@ -1,5 +1,5 @@
 """
-init.py - how v4+ start their embedding and bias tables
+initialization.py - how v4+ start their embedding and bias tables
 
 HSTU's init (Zhai et al. 2024). SASRec uses it from v4 on (sasrec.py) and HSTU from v8 on
 (hstu.py), both through the functions here, so the two model families start these tables the

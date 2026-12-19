@@ -415,6 +415,13 @@ class AttentionBlock(nn.Module):
         return (normed if self.is_residual_from_normed else x) + y
 
 
+# Raise this with any change to what the model computes or how it starts. Run names and saved
+# arguments don't change with the code, so this is what stops a checkpoint from before such a
+# change being resumed as if it came after it (resume_checkpoint).
+# 2: the item embeddings are scaled by sqrt(d) going in, and the embeddings start as HSTU's do.
+WEIGHTS_VERSION = 2
+
+
 class SASRec(nn.Module):
     """SASRec with v4's refinements: HSTU's embedding init, reversed position embeddings, attention dropout
     and a configurable feed-forward network.
@@ -702,6 +709,7 @@ def save_checkpoint(directory: str, epoch: int, model: nn.Module, optimizer: tor
     state = {
         "epoch": epoch,
         "model": model.state_dict(),
+        "weights_version": WEIGHTS_VERSION,  # resume_checkpoint() checks it
         "optimizer": optimizer.state_dict(),
         "rng": {
             "python": random.getstate(),
@@ -724,7 +732,8 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
 
     First check that the checkpoint was written with the same arguments. The run name leaves
     out arguments at their defaults, so a run written before a default changed has the same
-    name as a new run with the new default; this stops it resuming.
+    name as a new run with the new default; this stops it resuming. A checkpoint saved under
+    another WEIGHTS_VERSION is refused too.
     """
     paths = sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True)
     # A longer run of the same command may have saved later epochs here. A run asked for fewer
@@ -754,6 +763,14 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
                 f"{path} was saved with different arguments ({', '.join(details)}), probably because a "
                 "default changed or the code is newer than the checkpoint. Delete its run directory or "
                 "pass a new --checkpoint-dir to start fresh."
+            )
+        # a checkpoint from before versions were saved counts as version 1
+        saved_version = state.get("weights_version", 1)
+        if saved_version != WEIGHTS_VERSION:
+            raise ValueError(
+                f"{path} was saved under another version of this model's code (weights version {saved_version}, "
+                f"now {WEIGHTS_VERSION}), so its weights compute something else here. Delete its run directory or "
+                "pass a new --checkpoint-dir to start fresh, or check out the code that trained it."
             )
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])  # moves optimizer state to the parameters' device

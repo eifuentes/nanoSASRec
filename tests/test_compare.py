@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 from compare import bootstrap_interval, paired_gap, verdict
 
@@ -75,3 +76,28 @@ def test_compare_reproduces_each_runs_own_test_metrics(a, b, tiny_data_dir, tmp_
     assert [float(x) for x in printed["HR"][:2]] == pytest.approx([100 * hr_a, 100 * hr_b], abs=0.006)
     assert [float(x) for x in printed["NDCG"][:2]] == pytest.approx([100 * ndcg_a, 100 * ndcg_b], abs=0.006)
     assert float(printed["HR"][2]) == pytest.approx(100 * (hr_a - hr_b), abs=0.011)
+
+
+def _forget_weights_version(run_dir):
+    """Rewrite a run's checkpoints the way code from before weights versions saved them."""
+    for path in run_dir.glob("epoch_*.pt"):
+        state = torch.load(path, weights_only=False)
+        del state["weights_version"]
+        torch.save(state, path)
+
+
+def test_compare_refuses_a_run_saved_under_another_version_of_its_model(tiny_data_dir, tmp_path, monkeypatch, capsys):
+    # A v7 run from before v4-v7 scaled their item embeddings loads into today's model without error and
+    # would be scored wrong. An HSTU run from then is still good: HSTU's layer computes what it did.
+    old_v7, _, _ = train("train_v7.py", [], tiny_data_dir, tmp_path / "a", monkeypatch, capsys)
+    old_v9, _, _ = train("train_v9.py", [], tiny_data_dir, tmp_path / "b", monkeypatch, capsys)
+    new_v8, _, _ = train("train_v8.py", [], tiny_data_dir, tmp_path / "c", monkeypatch, capsys)
+    _forget_weights_version(old_v7)
+    _forget_weights_version(old_v9)
+    argv = ["compare.py", "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)]
+    monkeypatch.setattr(sys, "argv", argv + [str(old_v9), str(new_v8)])
+    runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
+    assert "HR@10" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", argv + [str(old_v7), str(old_v9)])
+    with pytest.raises(ValueError, match="weights version 1, now 2"):
+        runpy.run_path(str(REPO / "compare.py"), run_name="__main__")

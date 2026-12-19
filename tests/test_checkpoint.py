@@ -100,6 +100,18 @@ def test_resume_ignores_checkpoints_past_the_requested_epochs(tmp_path):
     assert checkpoint.resume(str(tmp_path), model, optimizer, parser.parse_args(["--epochs", "1"])) == 0
 
 
+def test_resume_refuses_a_checkpoint_saved_under_another_version_of_the_model(tmp_path):
+    # A code change can make the same weights compute something else without changing any argument,
+    # so the run keeps its name. The model's weights_version is what tells its checkpoints apart.
+    model = torch.nn.Linear(2, 2)  # no weights_version of its own: counts as version 1
+    optimizer = torch.optim.Adam(model.parameters())
+    checkpoint.save(str(tmp_path), 1, model, optimizer, _parser().parse_args([]))
+    assert checkpoint.resume(str(tmp_path), model, optimizer) == 1
+    model.weights_version = 2  # the model's code changed after the checkpoint was saved
+    with pytest.raises(ValueError, match="weights version 1, now 2"):
+        checkpoint.resume(str(tmp_path), model, optimizer)
+
+
 def _train(script, data_dir, checkpoint_dir, epochs, eval_every, monkeypatch, extra=()):
     argv = [script, "--dataset", "ml-1m", "--data-dir", str(data_dir), "--device", "cpu"]
     argv += ["--dim", "16", "--blocks", "1", "--heads", "2", "--max-len", "8", "--batch-size", "4"]
@@ -139,6 +151,34 @@ def test_a_shorter_rerun_reports_its_own_epoch(script, tiny_data_dir, tmp_path, 
     _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
     out = capsys.readouterr().out
     assert "epoch_0001.pt (1 epochs completed)" in out and "[Epochs 1] Test metrics" in out
+
+
+def _forget_weights_version(checkpoint_dir):
+    """Rewrite a run's checkpoints the way code from before weights versions saved them."""
+    for path in Path(checkpoint_dir).glob("*/epoch_*.pt"):
+        state = torch.load(path, weights_only=False)
+        del state["weights_version"]
+        torch.save(state, path)
+
+
+@pytest.mark.parametrize("script", ["train_v4.py", "train_v6.py", "train_v7.py"])
+def test_v4_to_v7_refuse_a_checkpoint_from_before_their_input_scale(script, tiny_data_dir, tmp_path, monkeypatch):
+    # v4-v7 used to read the item embeddings unscaled. A run from then has the name it would have now,
+    # so without the version check a rerun would resume its weights under a model that scales them.
+    _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
+    _forget_weights_version(tmp_path / "ckpt")
+    with pytest.raises(ValueError, match="weights version 1, now 2"):
+        _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
+
+
+@pytest.mark.parametrize("script", ["train_v8.py", "train_v9.py", "train_v11.py"])
+def test_v8_on_resume_a_checkpoint_from_before_weights_versions(script, tiny_data_dir, tmp_path, monkeypatch, capsys):
+    # HSTU's layer computes what it did then, so its older checkpoints stay good
+    _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
+    _forget_weights_version(tmp_path / "ckpt")
+    capsys.readouterr()
+    _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
+    assert "(1 epochs completed)" in capsys.readouterr().out
 
 
 def test_deterministic_flag_resumes_the_same_run(tiny_data_dir, tmp_path, monkeypatch, capsys):

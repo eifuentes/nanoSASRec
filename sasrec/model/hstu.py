@@ -182,6 +182,10 @@ class HSTU(nn.Module):
         final_norm: end in a LayerNorm (v8). v9 turns it off and L2-normalizes in the loss instead.
     """
 
+    # Raise this with any change to what the model computes or how it starts, so checkpoints from
+    # before the change aren't resumed or scored as if they came after it (see SASRec in sasrec.py)
+    weights_version = 1
+
     def __init__(
         self,
         num_items: int,

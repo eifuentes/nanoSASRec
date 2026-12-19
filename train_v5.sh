@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # train_v5.sh - Depth scaling and block wiring on ML-20M
 #
-# Runs train_v4.py on the ML-20M benchmark setup used in the README, in one pass:
+# Runs train_v4.py on the ML-20M benchmark setup in BENCHMARKS.md, in one pass:
 #   1. Which wire collapses the SASRec authors' block? 3 epochs each at 8 blocks:
 #      pre-LN, then each of the authors' two changes on its own. The collapse shows
 #      from epoch 1, so 3 epochs are enough, and these finish first (~15 min each).

@@ -1,8 +1,18 @@
 # Extended Details
 
-Reference material that the [README](README.md) links to. You don't need it to follow the curriculum.
+Running at scale, and side studies that the [README](README.md), [BENCHMARKS](BENCHMARKS.md) and [CURRICULUM](CURRICULUM.md) link to. You don't need it to follow the curriculum.
 
 ## Remote training on Modal
+
+For longer ML-20M runs, `remote.py` launches any `train_v*.py` script on [Modal](https://modal.com/). Create a Modal account and authenticate locally first:
+
+```bash
+uv sync --group cloud
+uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m"
+REMOTE_GPU_TYPE=A100-80GB uv run modal run --detach remote.py --cmd "python -u train_v9.py --dataset ml-20m --blocks 16 --num-negatives 512"
+```
+
+`--cmd` must pass `--dataset`. `bash sweep.sh` launches the runs behind the README's results table and CURRICULUM's results tables this way (`--dry-run` lists them); the older ablations, v1-v3 and the appendix aren't in it. Any GPU machine where `uv sync` runs works too, such as [Lambda](https://lambda.ai/instances) or [Lightning AI](https://lightning.ai/) (this project is not sponsored).
 
 `remote.py` preprocesses the dataset named by `--dataset` in `--cmd` (and stops if there is none), using `data.py`'s default split or the one its own `--split` names. It mounts the local training scripts and the `sasrec/` package, adds `--device cuda`, and keeps downloaded data on a _Modal Volume_. The image has no `.git`, so it passes your local commit to the job, and the log starts with it (`git: <sha>`, ending in `-dirty` if tracked files had uncommitted changes).
 

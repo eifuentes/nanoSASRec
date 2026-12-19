@@ -612,7 +612,7 @@ What follows from this:
 
 - **The same-second gain above is partly this order**, not only knowing that two ratings were saved together.
 - **Every ML-20M number on a split that keeps file order carries it**, ours and eSASRec's, from v5 on, and the time-aware ones most, because a gap of 0 is what tells the model it is inside such a group.
-- **HSTU's own preprocessing doesn't keep the order of ties**, the largest of the reasons its published numbers sit below ours ([README](README.md#how-these-compare-with-published-results)).
+- **HSTU's own preprocessing doesn't keep the order of ties**, the largest of the reasons its published numbers sit below ours ([BENCHMARKS](BENCHMARKS.md#how-these-compare-with-published-results)).
 - **SASRec's lead over HSTU doesn't come from it.** v7 with the recipe is ahead of v9 among everyone else (0.6 points) and with the groups shuffled (0.5), and level with it among the same-second users.
 
 **The lesson is about building datasets: this is an anti-pattern to avoid.** A sort that looked harmless ("by time, ties in file order") gave the model a strong hint about the answer for a fifth of the test users, and nothing in the training curves or the metrics shows it; we found it only by asking why our numbers sat above the paper's. When you build a dataset for a recommender, check what order events with the same timestamp arrive in, where that order comes from, and whether a live system would have it. If it wouldn't, break ties at random, or with something the system really knows. More generally, be suspicious of any input that is more exact at evaluation than it will be when serving, like the same-second gaps above.

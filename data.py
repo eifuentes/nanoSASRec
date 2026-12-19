@@ -3,7 +3,7 @@ nanoSASRec data preprocessing.
 
 Downloads and preprocesses datasets for sequential recommendation.
 ML-20M keeps the full catalog and the leave-one-out split of the papers we
-compare against (HSTU, eSASRec); the README lists what still differs.
+compare against (HSTU, eSASRec); BENCHMARKS.md lists what still differs.
 ML-1M follows SASRec/BERT4Rec (5-core), which differs from HSTU's ML-1M.
 
 Shared protocol:

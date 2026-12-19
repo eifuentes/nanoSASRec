@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sweep.sh - Launch the runs behind the README benchmark table and CURRICULUM's results tables on Modal
+# sweep.sh - Launch the runs behind the README's results table and CURRICULUM's results tables on Modal
 # (ML-20M, and v4 on ML-1M). Older ablations that cite their own commit, v1-v3 and the v11 appendix aren't here.
 #
 # Usage: bash sweep.sh                # launch every run

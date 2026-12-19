@@ -21,6 +21,10 @@ The method, for runs A and B (v6+ scripts) on the same data:
        A run is "ahead" when the gap is more than 2 of those (about a 95% interval); otherwise
        the two "tie".
 
+A checkpoint stores weights, not the code that reads them. When a change makes the same weights
+compute something else, the model's weights_version goes up, and a run saved before the change
+is refused here: compare it with the code that trained it (DETAILS.md, Checkpoints).
+
 Use validation for design decisions (which flags to keep) and test only to describe the gaps a
 table reports, never to pick anything.
 
@@ -40,7 +44,7 @@ from typing import Dict, List, Sequence, Tuple
 import numpy as np
 import torch
 
-from sasrec import get_git_sha, set_tf32
+from sasrec import checkpoint, get_git_sha, set_tf32
 from sasrec.dataset import load_data
 from sasrec.evaluate import hit_and_ndcg, rank_held_out
 from sasrec.model import HSTU, SASRec
@@ -74,7 +78,6 @@ def build_model(script: str, args: argparse.Namespace, num_items: int) -> torch.
             rel_time_bias=args.rel_time_bias,
             abs_pos_emb=args.abs_pos_emb,
             input_norm=args.input_norm,
-            init=args.init,
             residual_gate=args.residual_gate,
             norm_affine=args.norm_affine,
             phi1=args.phi1,
@@ -95,6 +98,8 @@ def load_run(run_dir: str, num_items: int, device: torch.device) -> Tuple[torch.
     args = argparse.Namespace(**state["args"])
     script = os.path.basename(os.path.normpath(run_dir)).split("-")[0]  # e.g. train_v9-ml-20m-seed42-...
     model = build_model(script, args, num_items)
+    # weights from another version of the model's code would load without error and score wrong
+    checkpoint.check_weights_version(paths[-1], state, model)
     model.load_state_dict(state["model"])
     print(f"Loaded {paths[-1]} ({state['epoch']} epochs)")
     return model.to(device).eval(), args, script

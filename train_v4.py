@@ -4,8 +4,9 @@ train_v4.py - SASRec implementation refinements + Sampled Softmax reintroduced
 Single-file implementation, like v1-v3, and the last one: v5 runs this script on ML-20M,
 and v6+ import the shared sasrec/ package instead.
 
-Implementation refinements: normal weight init with std 1/sqrt(d), reversed positional
-embeddings, registered causal mask buffer, configurable feed-forward network, attention dropout.
+Implementation refinements: HSTU's init for the embedding tables (the same on every dataset,
+where v1-v3's depends on the catalog size), reversed positional embeddings, registered causal
+mask buffer, configurable feed-forward network, attention dropout.
 Also new in v4: full-catalog evaluation, resumable checkpoints, and two flags that rewire
 each attention block (--attention-block-residual-from, --attention-block-kv-from) to
 compare pre-LN with the SASRec authors' released code (CURRICULUM v4 and v5).
@@ -16,6 +17,7 @@ Be sure to specify the device you want to run on using the --device argument.
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
+    - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU, whose embedding init v4 uses
     - Huang, 2025 (arxiv: 2504.09596) - positions counted back from the predicted item
     - D'Ercoli et al., 2025 (arxiv: 2506.14692) - SASRec re-implemented on a common codebase
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - Sampled Softmax loss
@@ -198,38 +200,38 @@ def sample_batch(
 # ---------------------------------------------------------------------------
 
 
-def init_weights(module: nn.Module, embedding_dim: int):
-    """Normal init with std 1/sqrt(d), for embeddings and linear layers.
+# HSTU's init std for the item embeddings (Zhai et al. 2024)
+HSTU_INIT_STD = 0.02
 
-    One rule for every weight, where v1-v3 follow the SASRec authors' code (Glorot uniform, item
-    embeddings scaled by sqrt(d)). For a d x d linear layer the two give the same std. The
-    embedding tables start larger here, 0.14 against 0.024 for the items at d = 50 on ML-1M, and
-    nothing is scaled going in. On ML-1M the two score the same (CURRICULUM v4); on ML-20M, v7
-    started the authors' way ends half a point of HR@10 behind (DETAILS.md, "v7 with the SASRec
-    authors' init"). This rule is neither SASRec's init nor HSTU's: the std is the Transformer's
-    for its embedding table, without that paper's sqrt(d) scale going in (CURRICULUM,
-    Differences). Both inits are far below PyTorch's default for an embedding table, N(0, 1),
-    which trains much more slowly (DETAILS.md, "Why embedding tables start small"). LayerNorm
-    weights start at 1 and biases at 0; the padding row stays zero.
 
-    The call is trunc_normal_, but nothing is cut: its default cutoffs, a=-2 and b=2, are absolute
-    values, not multiples of std. At std 1/sqrt(50) = 0.14 they sit 14 std out, so this is a plain
-    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std.) One exception: about one
-    draw in 20 million lands exactly on the lower cutoff, so a model with millions of weights can
-    start with a single weight at -2 (DETAILS.md, "A stray weight in the v4-v7 init").
+def init_weights(module: nn.Module):
+    """Glorot uniform for linear layers, with zero biases, as in v1-v3.
+
+    LayerNorm keeps PyTorch's default (weight 1, bias 0). The embedding tables are started by
+    init_embeddings.
     """
-    std = 1.0 / (embedding_dim**0.5)
-    if isinstance(module, nn.Embedding):
-        nn.init.trunc_normal_(module.weight, std=std)
-        if module.padding_idx is not None:
-            module.weight.data[module.padding_idx].zero_()
-    elif isinstance(module, nn.Linear):
-        nn.init.trunc_normal_(module.weight, std=std)
+    if isinstance(module, nn.Linear):
+        nn.init.xavier_uniform_(module.weight)
         if module.bias is not None:
             nn.init.zeros_(module.bias)
-    elif isinstance(module, nn.LayerNorm):
-        nn.init.ones_(module.weight)
-        nn.init.zeros_(module.bias)
+
+
+def init_embeddings(item_table: nn.Embedding, position_table: nn.Embedding):
+    """HSTU's embedding init (Zhai et al. 2024), the same in v4-v7 and v8+.
+
+    Items: a normal with std 0.02, cut at 2 std (which leaves a std of 0.018), and a zero padding
+    row. The model multiplies them by sqrt(d) going in, as v1-v3 and HSTU do, and scores items
+    against the unscaled table. Positions: Xavier normal.
+
+    v1-v3 start both tables with Glorot uniform, TensorFlow's default in the SASRec authors' code,
+    whose std depends on the catalog size: 0.024 for the items on ML-1M, 0.0086 on ML-20M. HSTU's
+    std is the same on every dataset. Both are far below PyTorch's default for an embedding table,
+    N(0, 1), which trains much more slowly (DETAILS.md, "Why embedding tables start small").
+    """
+    nn.init.trunc_normal_(item_table.weight, std=HSTU_INIT_STD, a=-2 * HSTU_INIT_STD, b=2 * HSTU_INIT_STD)
+    if item_table.padding_idx is not None:
+        item_table.weight.data[item_table.padding_idx].zero_()
+    nn.init.xavier_normal_(position_table.weight)
 
 
 class SelfAttention(nn.Module):
@@ -413,9 +415,16 @@ class AttentionBlock(nn.Module):
         return (normed if self.is_residual_from_normed else x) + y
 
 
+# Raise this with any change to what the model computes or how it starts. Run names and saved
+# arguments don't change with the code, so this is what stops a checkpoint from before such a
+# change being resumed as if it came after it (resume_checkpoint).
+# 2: the item embeddings are scaled by sqrt(d) going in, and the embeddings start as HSTU's do.
+WEIGHTS_VERSION = 2
+
+
 class SASRec(nn.Module):
-    """SASRec with v4's refinements: normal init with std 1/sqrt(d), reversed position embeddings, attention
-    dropout and a configurable feed-forward network.
+    """SASRec with v4's refinements: HSTU's embedding init, reversed position embeddings, attention dropout
+    and a configurable feed-forward network.
 
     The output at position t is the model's guess at the embedding of item t + 1, scored against
     items by a dot product with the same item embedding table.
@@ -461,8 +470,9 @@ class SASRec(nn.Module):
                 for _ in range(num_blocks)
             ]
         )
-        # normal init with std 1/sqrt(d) (init_weights explains why nothing is truncated)
-        self.apply(lambda m: init_weights(m, embedding_dim))
+        # Glorot for the linear layers, then HSTU's init for the embeddings
+        self.apply(init_weights)
+        init_embeddings(self.item_embedding_table, self.position_embedding_table)
         # create boolean mask to protect causality in forward pass
         # aka each position not having scores associated with positions to the right of it
         # NOTE: do not need to add other 2 dimensions to `ones` creation due to broadcasting in masked_fill later
@@ -472,8 +482,12 @@ class SASRec(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0 -> (batch_size, seq_len, embedding_dim)."""
         batch_size, seq_len = x.size()
-        # convert item IDs to dense vectors (v1-v3 scale them by sqrt(d) here; v4's init needs no scale)
+        # convert item IDs to dense vectors and scale them by sqrt(d), as v1-v3 and HSTU do (after
+        # Vaswani et al. 2017). The item table starts at std 0.018 (init_embeddings), so the items
+        # go in at 0.12 per feature at d = 50 and 0.28 at d = 256, against 0.09 and 0.066 for the
+        # positions. Items are scored against the unscaled table.
         item_embeddings = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
+        item_embeddings = item_embeddings * math.sqrt(item_embeddings.size(-1))
         # convert item positions to dense vectors
         # NOTE: Reversed positional indexing: index 0 is the most recent position, the one that
         # predicts. Huang (2025, arxiv: 2504.09596) argues positions should count back from the
@@ -695,6 +709,7 @@ def save_checkpoint(directory: str, epoch: int, model: nn.Module, optimizer: tor
     state = {
         "epoch": epoch,
         "model": model.state_dict(),
+        "weights_version": WEIGHTS_VERSION,  # resume_checkpoint() checks it
         "optimizer": optimizer.state_dict(),
         "rng": {
             "python": random.getstate(),
@@ -717,12 +732,13 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
 
     First check that the checkpoint was written with the same arguments. The run name leaves
     out arguments at their defaults, so a run written before a default changed has the same
-    name as a new run with the new default; this stops it resuming.
+    name as a new run with the new default; this stops it resuming. A checkpoint saved under
+    another WEIGHTS_VERSION is refused too.
     """
     paths = sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True)
-    # A longer run of the same command may have saved later epochs here (v5 extends its 50-epoch
-    # runs to 100). A run asked for fewer epochs must not load them, or it would report their
-    # metrics as its own. A checkpoint's file name is epoch_XXXX.pt.
+    # A longer run of the same command may have saved later epochs here. A run asked for fewer
+    # epochs must not load them, or it would report their metrics as its own. A checkpoint's file
+    # name is epoch_XXXX.pt.
     paths = [p for p in paths if int(os.path.basename(p)[len("epoch_") : -len(".pt")]) <= args.epochs]
     for path in paths:
         try:
@@ -747,6 +763,14 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
                 f"{path} was saved with different arguments ({', '.join(details)}), probably because a "
                 "default changed or the code is newer than the checkpoint. Delete its run directory or "
                 "pass a new --checkpoint-dir to start fresh."
+            )
+        # a checkpoint from before versions were saved counts as version 1
+        saved_version = state.get("weights_version", 1)
+        if saved_version != WEIGHTS_VERSION:
+            raise ValueError(
+                f"{path} was saved under another version of this model's code (weights version {saved_version}, "
+                f"now {WEIGHTS_VERSION}), so its weights compute something else here. Delete its run directory or "
+                "pass a new --checkpoint-dir to start fresh, or check out the code that trained it."
             )
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])  # moves optimizer state to the parameters' device

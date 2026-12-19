@@ -13,6 +13,10 @@ A checkpoint holds the model, the optimizer, and the state of every random
 number generator training draws from (Python for user sampling, NumPy for
 per-user negatives, torch for init, dropout and per-position negatives). Restoring all of them makes a
 resumed run produce the same weights as one that was never interrupted.
+
+A run's name doesn't change when the code does, so two checks stop a run from continuing a
+checkpoint that older code wrote under the same name: the saved arguments must match the current
+ones, and the model must be at the weights_version the checkpoint was saved under.
 """
 
 import glob
@@ -91,6 +95,7 @@ def save(directory: str, epoch: int, model: torch.nn.Module, optimizer: torch.op
     state = {
         "epoch": epoch,
         "model": model.state_dict(),
+        "weights_version": getattr(model, "weights_version", 1),  # checked by resume() and compare.py
         "optimizer": optimizer.state_dict(),
         "rng": _rng_state(),
         "args": vars(args),  # resume() checks these against the current arguments
@@ -110,6 +115,7 @@ def resume(
     With `args`, first check that the checkpoint was written with the same arguments. The
     run name leaves out arguments at their defaults, so a run written before a default
     changed has the same name as a new run with the new default; this stops it resuming.
+    A checkpoint saved under another version of the model's code is refused too.
     """
     paths = sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True)
     if args is not None:
@@ -126,6 +132,7 @@ def resume(
             continue
         if args is not None:
             _check_same_args(path, state["args"], vars(args))
+        check_weights_version(path, state, model)
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])  # moves optimizer state to the parameters' device
         _set_rng_state(state["rng"])
@@ -138,6 +145,24 @@ def resume(
 def _epoch_of(path: str) -> int:
     """The number of completed epochs in a checkpoint's file name, e.g. 50 for epoch_0050.pt."""
     return int(os.path.basename(path)[len("epoch_") : -len(".pt")])
+
+
+def check_weights_version(path: str, state: dict, model: torch.nn.Module):
+    """Raise if the checkpoint `state`, read from `path`, was saved under another version of the model's code.
+
+    A model class raises its weights_version when a code change makes saved weights compute
+    something else, or start from another init (sasrec/model/sasrec.py). Neither the run name nor
+    the saved arguments change with the code, so without this check such a checkpoint would be
+    resumed, or scored by compare.py, without error. A checkpoint from before versions were saved
+    counts as version 1.
+    """
+    saved, current = state.get("weights_version", 1), getattr(model, "weights_version", 1)
+    if saved != current:
+        raise ValueError(
+            f"{path} was saved under another version of this model's code (weights version {saved}, now "
+            f"{current}), so its weights compute something else here. Delete its run directory or pass a new "
+            "--checkpoint-dir to start fresh, or check out the code that trained it."
+        )
 
 
 def _check_same_args(path: str, saved: dict, current: dict):

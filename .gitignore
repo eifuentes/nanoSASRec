@@ -1,7 +1,6 @@
 # repo
 data/
 checkpoints/
-runs/
 logs/
 
 # Byte-compiled / optimized / DLL files

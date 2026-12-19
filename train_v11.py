@@ -43,7 +43,12 @@ def main():
     parser.add_argument("--dataset", type=str, default="ml-20m", choices=DATASETS, help="Dataset to use")
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
     parser.add_argument("--batch-size", type=int, default=128, help="Number of examples per batch")
-    parser.add_argument("--max-len", type=int, default=200, help="Max sequence length per user")
+    parser.add_argument(
+        "--max-len",
+        type=int,
+        default=200,
+        help="Items kept per user: the model reads the last max_len - 1 and predicts the next",
+    )
     parser.add_argument(
         "--min-train-items",
         type=int,
@@ -135,7 +140,7 @@ def main():
     model = model.to(device)
 
     # create and setup Adam optimizer
-    # betas=(0.9, 0.98) from original Transformer paper, PyTorch default is (0.9, 0.999)
+    # betas=(0.9, 0.98) from Vaswani et al. (2017), PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
     batches_per_epoch = len(train_users) // args.batch_size
     print("Estimate batches per epoch:", batches_per_epoch)
@@ -145,7 +150,7 @@ def main():
     future_target_mask = torch.triu(
         torch.ones(seq_len, seq_len, device=device), diagonal=0
     ).bool()  # (seq_len, seq_len)
-    # narrows the future all action view on the next K items on the horizon
+    # keep only the next K targets (--horizon) for each position
     future_target_mask &= ~torch.triu(
         torch.ones(seq_len, seq_len, device=device), diagonal=args.horizon
     ).bool()  # (seq_len, seq_len)
@@ -159,11 +164,11 @@ def main():
     for epoch in range(start_epoch, args.epochs):
         # enter train mode for model to update model params
         model.train()
-        # initialize epoch loss to log every iteration
+        # sum the loss over the epoch's batches, to log its average at the end
         epoch_loss = 0.0
         # iterate over batches per epoch and update model parameters given loss
         for batch_idx in range(batches_per_epoch):
-            # Zero out last loops gradient accumulations
+            # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
             # Sampled input user sequences, causal preserving target positives, and one set of negatives per user
@@ -195,15 +200,15 @@ def main():
             pos_embedding_seq = model.item_embedding_table(pos_seq)  # (batch_size, seq_len, embedding_dim)
             neg_embedding_seq = model.item_embedding_table(neg_seq)  # (batch_size, num_negs, embedding_dim)
 
-            # Dense All Action loss (PinnerFormer, HSTU)
+            # Dense All Action loss (PinnerFormer, Pancha et al. 2022), on v8's HSTU model
             # Instead of each position predicting only its next item,
             # every position predicts the next K items (--horizon).
             #
             # v1-v10 loss (1 target per position):
-            #   position 3 (saw A,B,C) -> predicts D
+            #   the position that has read A, B, C -> predicts D
             #
             # v11 loss (the next K targets per position, K=4 here):
-            #   position 3 (saw A,B,C) -> predicts D, E, F, G
+            #   the position that has read A, B, C -> predicts D, E, F, G
             #
             # This gives more gradient signal per sequence.
 
@@ -230,7 +235,7 @@ def main():
 
             # Masking: not every [i][j] entry is a valid training signal.
             #
-            # For a 5-position sequence with pos_seq = [0, A, B, C, D]:
+            # For a 5-position sequence with pos_seq = [0, A, B, C, D] (rows are pos_seq slots, from 0):
             #
             #   target j ->   0    A    B    C    D
             #   position 0  [ .    .    .    .    .  ]   (0 = padding, all masked)
@@ -297,6 +302,8 @@ def main():
 
     # with data.py --split train there is no test set: the last epoch's weights are the model
     if not has_test:
+        if not args.checkpoint_every:  # --checkpoint-every 0 saved nothing during training; keep the final model
+            checkpoint.save(run_checkpoint_dir, args.epochs, model, optimizer, args)
         print(f"No test items in this split, so no test metrics. Last checkpoint: {run_checkpoint_dir}")
         return
 

@@ -34,7 +34,7 @@ def test_log128_is_floor_of_ln_gap_over_0_301():
     assert sum(g != h for g, h in zip(got, by_hand)) <= 5
 
 
-def test_per_distance_learns_one_value_per_distance_with_a_spillover_row():
+def test_per_distance_learns_one_value_per_distance():
     bias = RelativeAttentionBias(max_seq_len=9, num_heads=2, position_bias="per-distance", time_bias="none")
     # 8 positions: distances 0..7, one row each
     assert bias.position_table.num_embeddings == 8

@@ -15,7 +15,7 @@ Run: `uv run python train_v6.py --device cuda`
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
-    - Bachlechner et al., 2020 (arxiv: 2003.04887) - ReZero residual scaling
+    - Bachlechner et al., UAI 2021 (arxiv: 2003.04887) - ReZero residual scaling
     - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers, depth scaling analysis
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - Sampled Softmax loss
 """
@@ -42,7 +42,12 @@ def main():
     parser.add_argument("--dataset", type=str, default="ml-20m", choices=DATASETS, help="Dataset to use")
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
     parser.add_argument("--batch-size", type=int, default=128, help="Number of examples per batch")
-    parser.add_argument("--max-len", type=int, default=200, help="Max sequence length per user")
+    parser.add_argument(
+        "--max-len",
+        type=int,
+        default=200,
+        help="Items kept per user: the model reads the last max_len - 1 and predicts the next",
+    )
     parser.add_argument(
         "--min-train-items",
         type=int,
@@ -132,7 +137,7 @@ def main():
     model = model.to(device)
 
     # create and setup Adam optimizer
-    # betas=(0.9, 0.98) from original Transformer paper, PyTorch default is (0.9, 0.999)
+    # betas=(0.9, 0.98) from Vaswani et al. (2017), PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
     batches_per_epoch = len(train_users) // args.batch_size
     print("Estimate batches per epoch:", batches_per_epoch)
@@ -146,11 +151,11 @@ def main():
     for epoch in range(start_epoch, args.epochs):
         # enter train mode for model to update model params
         model.train()
-        # initialize epoch loss to log every iteration
+        # sum the loss over the epoch's batches, to log its average at the end
         epoch_loss = 0.0
         # iterate over batches per epoch and update model parameters given loss
         for batch_idx in range(batches_per_epoch):
-            # Zero out last loops gradient accumulations
+            # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
             # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
@@ -183,11 +188,12 @@ def main():
                 output_embedding_seq, neg_embedding_seq.transpose(1, 2)
             )  # size(batch_size, seq_len, num_negs)
 
-            # Calculate Sampled Softmax Loss (SSML)
+            # Calculate Sampled Softmax (SSM) loss
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
             # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
-            # about 88, and inf / inf gives NaN. It is kept here so v6 changes only the residual gate;
-            # v7 moves to the stable logsumexp form in sasrec/loss.py.
+            # about 88 (inf / inf gives NaN), and a probability below about 1e-45 rounds to 0, whose
+            # log is -inf. It is kept here so v6 changes only the residual gate; v7 moves to the
+            # stable logsumexp form in sasrec/loss.py.
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(
@@ -201,7 +207,7 @@ def main():
             # loss = torch.logsumexp(logits_seq, dim=-1) - pos_logits_seq
             # -----
 
-            # Apply mask to remove sequences that have padding values as positive targets
+            # Apply mask to remove positions that have padding values as positive targets
             # which are invalid targets and add noise to the loss signal
             # Example:
             # original (padded):  [0, 0, 0, A, B, C]
@@ -257,6 +263,8 @@ def main():
 
     # with data.py --split train there is no test set: the last epoch's weights are the model
     if not has_test:
+        if not args.checkpoint_every:  # --checkpoint-every 0 saved nothing during training; keep the final model
+            checkpoint.save(run_checkpoint_dir, args.epochs, model, optimizer, args)
         print(f"No test items in this split, so no test metrics. Last checkpoint: {run_checkpoint_dir}")
         return
 

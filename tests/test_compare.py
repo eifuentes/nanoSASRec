@@ -37,7 +37,7 @@ def test_a_gap_counts_only_beyond_two_stds_of_test_and_seed_noise():
     assert math.isclose(total, 0.0015) and call == "tie"
     assert verdict(0.0031, 0.0005, 0.001)[1] == "A ahead"
     assert verdict(-0.0031, 0.0005, 0.001)[1] == "B ahead"
-    assert verdict(0.0031, 0.0005, 0.0)[1] == "A ahead"  # without seed noise, test-set noise alone
+    assert verdict(0.0029, 0.0005, 0.0)[1] == "A ahead"  # the tie above, without seed noise
 
 
 def train(script, extra, data_dir, ckpt, monkeypatch, capsys):

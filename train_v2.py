@@ -9,6 +9,7 @@ Be sure to specify the device you want to run on using the --device argument.
 
 References:
     - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
+    - Glorot & Bengio, AISTATS 2010 (PMLR 9:249-256) - Glorot uniform init, which the SASRec authors' code starts from
     - Jean et al., ACL-IJCNLP 2015 (arxiv: 1412.2007) - Sampled Softmax for NLP
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - SSM applied to SASRec
 """
@@ -108,7 +109,8 @@ def sample_batch(
 
         # Convert to set once to be more performant
         # in python 'item in list' is O(N) -> slow. 'item in set' is O(1) -> instant.
-        # we check against the full user history before truncation so negatives are truly "unseen" items.
+        # we check against the whole training history, not only the last max_len items. The validation
+        # and test items can still be drawn: leaving them out would tell the model the answer.
         seen_items = set(user_seq)
 
         # 3. Handle sequence padding or truncation depending on length of sequence
@@ -152,6 +154,25 @@ def sample_batch(
     return input_seq_batch, target_pos_seq_batch, target_neg_seq_batch
 
 
+def init_weights(module: nn.Module):
+    """Glorot uniform init for embeddings and linear layers, as in the SASRec authors' code.
+
+    Each weight is drawn uniformly from ±sqrt(6 / (rows + columns)) (Glorot & Bengio 2010), and
+    biases start at zero. The paper doesn't describe an init; this is what its released code
+    does, through TensorFlow's defaults. LayerNorm keeps PyTorch's default (weight 1, bias 0),
+    and the padding row stays zero.
+
+    Left alone, PyTorch would start both embedding tables at N(0, 1), about 40 times larger than
+    the item table is here on ML-1M (std 0.024). CURRICULUM v1 shows what that costs.
+    """
+    if isinstance(module, (nn.Embedding, nn.Linear)):
+        nn.init.xavier_uniform_(module.weight)
+    if isinstance(module, nn.Embedding) and module.padding_idx is not None:
+        module.weight.data[module.padding_idx].zero_()
+    if isinstance(module, nn.Linear) and module.bias is not None:
+        nn.init.zeros_(module.bias)
+
+
 class SelfAttention(nn.Module):
     """Multi-head causal self-attention.
 
@@ -170,7 +191,10 @@ class SelfAttention(nn.Module):
         # args
         self.num_heads = num_heads
 
-        # setup the attention projections
+        # setup the attention projections. No biases: the SASRec paper's Eq. 3 has none here, and its Eq. 4 gives
+        # the feed-forward layers theirs. (The SASRec authors' code has them here too, TensorFlow's default.)
+        # out_proj is the Transformer's output projection (Vaswani et al. 2017), which mixes the heads back
+        # together. The paper and the authors' code don't have one (CURRICULUM, Differences).
         self.query_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.key_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.value_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
@@ -194,13 +218,13 @@ class SelfAttention(nn.Module):
         # project query, key, value and calculate attention scores
         # each linear layer contains all weights for all heads for efficiency and later breaks them out via reshaping
 
-        # query linear layer transforms each position into "this is what I am looking for?"
+        # query linear layer transforms each position into "what am I looking for?"
         query = self.query_proj(x)  # (batch_size, seq_len, embedding_dim)
         query = query.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
         )  # (batch_size, num_heads, seq_len, head_dim)
 
-        # key linear layer transforms each position into "this is what I advertise about myself so queries can find me?"
+        # key linear layer transforms each position into "what do I offer that queries can match?"
         key = self.key_proj(x)  # (batch_size, seq_len, embedding_dim)
         key = key.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -208,7 +232,7 @@ class SelfAttention(nn.Module):
         # transpose key for future matrix multiply so dimensions line up with query tensor
         key = key.transpose(-2, -1)  # (batch_size, num_heads, head_dim, seq_len)
 
-        # value linear layer transforms each position into "this is the information I pass along when attended to?"
+        # value linear layer transforms each position into "what do I pass along when attended to?"
         value = self.value_proj(x)  # (batch_size, seq_len, embedding_dim)
         value = value.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -232,7 +256,7 @@ class SelfAttention(nn.Module):
         # it normalizes across the "key" dimension so each "query" position's attention weight sums to 1
         attn_weights = torch.softmax(attn_scores, dim=-1)  # (batch_size, num_heads, seq_len, seq_len)
 
-        # Given the attention weights, does a weighted combination of each positions "value" representation
+        # Given the attention weights, does a weighted combination of each position's "value" representation
         attn_output = torch.matmul(attn_weights, value)  # (batch_size, num_heads, seq_len, head_dim)
         # Recombine heads by reshaping, making data layout contiguous first then condensing head_dim back to embedding_dim
         attn_output = (
@@ -272,7 +296,6 @@ class AttentionBlock(nn.Module):
         self.dropout_ffn = nn.Dropout(p=dropout_rate)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # forward attention
         """x: (batch_size, seq_len, embedding_dim) -> the same shape."""
         y = self.norm_attn(x)
         y = self.attn(y)
@@ -322,12 +345,18 @@ class SASRec(nn.Module):
                 for _ in range(num_blocks)
             ]
         )
+        # Glorot uniform init, as in the SASRec authors' code (see init_weights)
+        self.apply(init_weights)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0 -> (batch_size, seq_len, embedding_dim)."""
         batch_size, seq_len = x.size()
         # convert item IDs to dense vectors
         item_embeddings = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
+        # scale them by sqrt(embedding_dim), as the SASRec authors' code does (after Vaswani et al. 2017).
+        # Glorot starts the item table small, and the scale puts the item embeddings at about twice the
+        # size of the position embeddings going in. Items are scored against the unscaled table.
+        item_embeddings = item_embeddings * math.sqrt(item_embeddings.size(-1))
         # convert item positions to dense vectors
         positions = torch.arange(seq_len, device=x.device)
         position_embeddings = self.position_embedding_table(positions)  # (seq_len, embedding_dim)
@@ -357,7 +386,7 @@ def evaluate(
 ) -> Tuple[float, float]:
     """Sampled HR@K and NDCG@K, the SASRec paper's protocol.
 
-    The held-out item is ranked against 100 random items the user hasn't interacted with.
+    The held-out item is ranked against 100 random items that aren't in the history before it.
     mode="valid" reads the training history and ranks the validation item; mode="test" reads
     train + validation and ranks the test item. Fast, but sampled metrics run higher than ranking
     the whole catalog and can reorder models (Krichene & Rendle 2020), so v4 ranks the full catalog.
@@ -378,7 +407,7 @@ def evaluate(
         seq_len = len(user_seq)
         if seq_len >= eval_max_len:
             # User sequences are temporally ordered from oldest to newest
-            # For these models its best practice to keep the most recent interactions
+            # For these models it's best practice to keep the most recent interactions
             start_idx = seq_len - eval_max_len
             user_seq = user_seq[start_idx:]
         else:
@@ -555,11 +584,11 @@ def main():
     for epoch in range(args.epochs):
         # enter train mode for model to update model params
         model.train()
-        # initialize epoch loss to log every iteration
+        # sum the loss over the epoch's batches, to log its average at the end
         epoch_loss = 0.0
         # iterate over batches per epoch and update model parameters given loss
         for batch_idx in range(batches_per_epoch):
-            # Zero out last loops gradient accumulations
+            # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
             # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
@@ -595,11 +624,11 @@ def main():
             # Calculate Sampled Softmax (SSM) loss
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
             # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
-            # about 88, and inf / inf gives NaN. With PyTorch's default N(0, 1) embeddings the scores
-            # are largest at the start of training (std about sqrt(dim)), so this is safe at the
-            # default --dim 50 but overflows from the first step at around --dim 512. Multiplying by the padding mask
-            # below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the stable
-            # logsumexp form (sasrec/loss.py).
+            # about 88 (inf / inf gives NaN), and a probability below about 1e-45 rounds to 0, whose
+            # log is -inf. The init keeps the first scores small, so this won't happen early in
+            # training, but it could later as the model becomes more confident. Multiplying by the
+            # padding mask below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the
+            # stable logsumexp form (sasrec/loss.py).
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(

@@ -11,7 +11,7 @@ are lost.
 
 A checkpoint holds the model, the optimizer, and the state of every random
 number generator training draws from (Python for user sampling, NumPy for
-negative sampling, torch for init and dropout). Restoring all of them makes a
+per-user negatives, torch for init, dropout and per-position negatives). Restoring all of them makes a
 resumed run produce the same weights as one that was never interrupted.
 """
 

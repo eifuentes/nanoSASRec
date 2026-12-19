@@ -24,7 +24,7 @@ normalization.
 References:
     - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU architecture
     - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers
-    - Bachlechner et al., 2020 (arxiv: 2003.04887) - ReZero residual scaling
+    - Bachlechner et al., UAI 2021 (arxiv: 2003.04887) - ReZero residual scaling
 """
 
 import math
@@ -78,7 +78,9 @@ class HSTULayer(nn.Module):
             if input_norm
             else nn.Identity()
         )
-        # one projection for the gate (U), value (V), query (Q) and key (K), split apart after φ1
+        # one projection for the gate (U), value (V), query (Q) and key (K), split apart after φ1. No bias, as
+        # in the setup behind the paper's ML-20M numbers. The paper defines f1 with one, f_i(X) = W_i(X) + b_i;
+        # adding it ties on ML-20M (DETAILS.md, "Biases and the output projection in attention")
         self.uvqk_proj = nn.Linear(in_features=embedding_dim, out_features=4 * embedding_dim, bias=False)
         if phi1 == "swish-layernorm":
             # the alternative φ1: h * sigmoid(LayerNorm(h)) over all four projections together

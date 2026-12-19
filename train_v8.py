@@ -48,7 +48,12 @@ def main():
     parser.add_argument("--dataset", type=str, default="ml-20m", choices=DATASETS, help="Dataset to use")
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
     parser.add_argument("--batch-size", type=int, default=128, help="Number of examples per batch")
-    parser.add_argument("--max-len", type=int, default=200, help="Max sequence length per user")
+    parser.add_argument(
+        "--max-len",
+        type=int,
+        default=200,
+        help="Items kept per user: the model reads the last max_len - 1 and predicts the next",
+    )
     parser.add_argument(
         "--min-train-items",
         type=int,
@@ -60,7 +65,7 @@ def main():
     parser.add_argument("--dim", type=int, default=256, help="Embedding dimension size")
     parser.add_argument("--blocks", type=int, default=8, help="Number of attention blocks")
     parser.add_argument("--heads", type=int, default=8, help="Number of attention heads")
-    # The HSTU layer's details. Defaults are HSTU's; each flag switches off one detail (CURRICULUM v8).
+    # The HSTU layer's details. Defaults are HSTU's; each flag switches one detail to an alternative (CURRICULUM v8).
     parser.add_argument(
         "--rel-pos-bias",
         type=str,
@@ -219,7 +224,7 @@ def main():
     model = model.to(device)
 
     # create and setup Adam optimizer
-    # betas=(0.9, 0.98) from original Transformer paper, PyTorch default is (0.9, 0.999)
+    # betas=(0.9, 0.98) from Vaswani et al. (2017), PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
     batches_per_epoch = len(train_users) // args.batch_size
     print("Estimate batches per epoch:", batches_per_epoch)
@@ -233,11 +238,11 @@ def main():
     for epoch in range(start_epoch, args.epochs):
         # enter train mode for model to update model params
         model.train()
-        # initialize epoch loss to log every iteration
+        # sum the loss over the epoch's batches, to log its average at the end
         epoch_loss = 0.0
         # iterate over batches per epoch and update model parameters given loss
         for batch_idx in range(batches_per_epoch):
-            # Zero out last loops gradient accumulations
+            # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
             # Sampled input user sequences, causal preserving target positives, and, with --negatives user, one set of negatives per user
@@ -270,7 +275,7 @@ def main():
             if args.negatives == "position":
                 neg_seq = sample_negatives_per_position(pos_seq, num_items, args.num_negatives)
 
-            # Calculate Sampled Softmax Loss (SSML), see sasrec/loss.py
+            # Calculate Sampled Softmax (SSM) loss, see sasrec/loss.py
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
             # Positions whose target is padding are left out of the average.
             ssml = sampled_softmax_loss(
@@ -331,6 +336,8 @@ def main():
 
     # with data.py --split train there is no test set: the last epoch's weights are the model
     if not has_test:
+        if not args.checkpoint_every:  # --checkpoint-every 0 saved nothing during training; keep the final model
+            checkpoint.save(run_checkpoint_dir, args.epochs, model, optimizer, args)
         print(f"No test items in this split, so no test metrics. Last checkpoint: {run_checkpoint_dir}")
         return
 

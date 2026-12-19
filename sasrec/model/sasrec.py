@@ -9,17 +9,17 @@ pre-LayerNorm Transformer blocks:
     x = x + Dropout(FFN(LayerNorm(x)))               a two-layer network applied per position
 
 On top of v1-v3's model (Kang & McAuley 2018):
-    - Weight init: normal with std 1/sqrt(d), so the first item scores start near unit scale (v4)
+    - Weight init: one normal with std 1/sqrt(d) for every weight, and no scale on the item embeddings (v4)
     - Reversed position embeddings: position 0 is the most recent item (v4, after Huang 2025)
     - Dropout on the attention weights, as most Transformer implementations do (v4)
     - A configurable feed-forward size and activation (v4)
-    - ReZero residual gates for stable depth (Bachlechner et al. 2020, v6)
+    - ReZero residual gates for stable depth (Bachlechner et al. UAI 2021, v6)
     - Relative position and time bias on the attention scores (Zhai et al. 2024, bias.py, v7)
 
 References:
     - Kang & McAuley, ICDM 2018 (arxiv: 1808.09781) - SASRec
     - Huang, 2025 (arxiv: 2504.09596) - positions counted back from the predicted item
-    - Bachlechner et al., 2020 (arxiv: 2003.04887) - ReZero
+    - Bachlechner et al., UAI 2021 (arxiv: 2003.04887) - ReZero
 """
 
 import math
@@ -34,15 +34,23 @@ from .bias import PositionBias, RelativeAttentionBias, TimeBias, bucket_time, ti
 def init_weights(module: nn.Module, embedding_dim: int):
     """Normal init with std 1/sqrt(d), for embeddings and linear layers.
 
-    PyTorch draws embeddings from N(0, 1). The model scores an item by a dot product of the final
-    output (LayerNorm-ed, so about unit scale per feature) with the item's embedding, so with
-    N(0, 1) embeddings the scores start with a std of about sqrt(d). The softmax over the target
-    and its negatives then starts far from chance (CURRICULUM v4). std 1/sqrt(d) starts the scores
-    near unit scale. LayerNorm weights start at 1 and biases at 0; the padding row stays zero.
+    One rule for every weight, where v1-v3 follow the SASRec authors' code (Glorot uniform, item
+    embeddings scaled by sqrt(d)). For a d x d linear layer the two give the same std; the
+    embedding tables start larger here, and nothing is scaled going in. On ML-1M the two score
+    the same (CURRICULUM v4); on ML-20M, v7 started the authors' way ends half a point of HR@10
+    behind (DETAILS.md, "v7 with the SASRec authors' init"). This rule is neither SASRec's init
+    nor HSTU's: the std is the Transformer's for its embedding table, without that paper's
+    sqrt(d) scale going in (CURRICULUM, Differences). Both inits are far below PyTorch's default
+    for an embedding table, N(0, 1), which trains much more slowly (DETAILS.md, "Why embedding
+    tables start small"). LayerNorm weights start at 1 and biases at 0; the padding row stays
+    zero.
 
     The call is trunc_normal_, but nothing is cut: its default cutoffs, a=-2 and b=2, are absolute
     values, not multiples of std. At std 1/sqrt(50) = 0.14 they sit 14 std out, so this is a plain
-    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std, as hstu.py does.)
+    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std, as hstu.py does.) One
+    exception: about one draw in 20 million lands exactly on the lower cutoff, so a model with
+    millions of weights can start with a single weight at -2 (DETAILS.md, "A stray weight in the
+    v4-v7 init").
     """
     std = 1.0 / (embedding_dim**0.5)
     if isinstance(module, nn.Embedding):
@@ -76,7 +84,10 @@ class SelfAttention(nn.Module):
         # args
         self.num_heads = num_heads
 
-        # setup the attention projections
+        # setup the attention projections. No biases: the SASRec paper's Eq. 3 has none here, and its Eq. 4 gives
+        # the feed-forward layers theirs. (The SASRec authors' code has them here too, TensorFlow's default.)
+        # out_proj is the Transformer's output projection (Vaswani et al. 2017), which mixes the heads back
+        # together. The paper and the authors' code don't have one (CURRICULUM, Differences).
         self.query_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.key_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.value_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
@@ -105,13 +116,13 @@ class SelfAttention(nn.Module):
         # project query, key, value and calculate attention scores
         # each linear layer contains all weights for all heads for efficiency and later breaks them out via reshaping
 
-        # query linear layer transforms each position into "this is what I am looking for"
+        # query linear layer transforms each position into "what am I looking for?"
         query = self.query_proj(x)  # (batch_size, seq_len, embedding_dim)
         query = query.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
         )  # (batch_size, num_heads, seq_len, head_dim)
 
-        # key linear layer transforms each position into "this is what I advertise about myself so queries can find me"
+        # key linear layer transforms each position into "what do I offer that queries can match?"
         key = self.key_proj(x)  # (batch_size, seq_len, embedding_dim)
         key = key.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -119,7 +130,7 @@ class SelfAttention(nn.Module):
         # transpose key for future matrix multiply so dimensions line up with query tensor
         key = key.transpose(-2, -1)  # (batch_size, num_heads, head_dim, seq_len)
 
-        # value linear layer transforms each position into "this is the information I pass along when attended to"
+        # value linear layer transforms each position into "what do I pass along when attended to?"
         value = self.value_proj(x)  # (batch_size, seq_len, embedding_dim)
         value = value.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -153,7 +164,7 @@ class SelfAttention(nn.Module):
         # apply dropout to further regularize attention task
         attn_weights = self.attn_dropout(attn_weights)
 
-        # Given the attention weights, does a weighted combination of each positions "value" representation
+        # Given the attention weights, does a weighted combination of each position's "value" representation
         attn_output = torch.matmul(attn_weights, value)  # (batch_size, num_heads, seq_len, head_dim)
         # Recombine heads by reshaping, making data layout contiguous first then condensing head_dim back to embedding_dim
         attn_output = (
@@ -189,7 +200,7 @@ class AttentionBlock(nn.Module):
         # added back onto the residual stream x.
         #   "none":   x + F(LayerNorm(x)), the plain pre-LN block of v4 and v5.
         #   "rezero": x + alpha * F(LayerNorm(x)), one learned scalar per sublayer that starts at 0
-        #             (ReZero, Bachlechner et al. 2020), so every block starts as a pass-through.
+        #             (ReZero, Bachlechner et al. UAI 2021), so every block starts as a pass-through.
         # eSASRec's layer uses a third kind, a gate computed from the input, sigmoid(W x), which
         # this repo doesn't implement (CURRICULUM v6).
         self.residual_gate = residual_gate
@@ -223,7 +234,8 @@ class AttentionBlock(nn.Module):
         # forward attention (with relative position and/or temporal bias if provided)
         y = self.norm_attn(x)
         y = self.attn(y, mask=mask, bias=bias)
-        # apply attention dropout
+        # dropout on the attention sublayer's output (the dropout on the attention weights, new in
+        # v4, is inside SelfAttention)
         y = self.dropout_attn(y)
         # residual connection: add original input back so gradients
         # can flow without having to go through attention
@@ -285,7 +297,7 @@ class SASRec(nn.Module):
         self.item_embedding_table = nn.Embedding(
             num_embeddings=num_items + 1, embedding_dim=embedding_dim, padding_idx=0
         )
-        # absolute position embeddings (v4+), one learned vector per slot, added to the item embeddings
+        # absolute position embeddings, one learned vector per slot, added to the item embeddings
         if abs_pos_emb:
             # max_seq_len - 1 because the shifted input/target split reduces sequence length by 1
             self.position_embedding_table = nn.Embedding(num_embeddings=max_seq_len - 1, embedding_dim=embedding_dim)
@@ -315,7 +327,7 @@ class SASRec(nn.Module):
                 for _ in range(num_blocks)
             ]
         )
-        # Apply truncated normal weight initialization
+        # normal init with std 1/sqrt(d) (init_weights explains why nothing is truncated)
         self.apply(lambda m: init_weights(m, embedding_dim))
         # create boolean mask to protect causality in forward pass
         # aka each position not having scores associated with positions to the right of it

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # train_v5.sh - Depth scaling and block wiring on ML-20M
 #
-# Runs train_v4.py on the ML-20M benchmark setup used in the README, in one pass:
+# Runs train_v4.py on the ML-20M benchmark setup in BENCHMARKS.md, in one pass:
 #   1. Which wire collapses the SASRec authors' block? 3 epochs each at 8 blocks:
 #      pre-LN, then each of the authors' two changes on its own. The collapse shows
 #      from epoch 1, so 3 epochs are enough, and these finish first (~15 min each).
@@ -65,7 +65,7 @@ run() {
 
 # Step 1: which wire collapses the authors' block. The run directory ignores --epochs, so
 # without its own --checkpoint-dir the 3-epoch pre-LN run would share a directory with the
-# 50-epoch one below, and whichever ran second would resume from the other.
+# 50-epoch one below, which would then resume from its checkpoint.
 SHORT=(--blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpoints/v5-3-epochs)
 run "pre-ln_blocks8_3-epochs" "${SHORT[@]}"
 run "residual-from-normed_blocks8_3-epochs" "${SHORT[@]}" --attention-block-residual-from normed

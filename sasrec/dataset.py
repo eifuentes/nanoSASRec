@@ -2,8 +2,8 @@
 dataset.py - data loading and batch sampling for nanoSASRec v6+ (train_v4.py has its own copy)
 
 data.py writes each dataset's split once: per user, the training sequence, the second-to-last
-item (validation) and the last item (test), oldest first. With `data.py --split train-test` or
-`--split train`, the validation and test lists are empty. load_data() reads it.
+item (validation) and the last item (test), oldest first. With `data.py --split train-test` the
+validation list is empty; with `--split train` both are. load_data() reads it.
 
 Training is next-item prediction at every position. sample_batch() turns a user's sequence
 [a, b, c, d] into input [a, b, c] and targets [b, c, d], left-padded with 0 to a fixed length,
@@ -119,7 +119,7 @@ def sample_batch(
     the item at position t is the target for the input at position t - 1. Shorter histories are
     padded with 0 on the left, so the most recent item is always in the last column.
 
-    Negatives are drawn per user: num_negs items the user has never interacted with, shared by
+    Negatives are drawn per user: num_negs items not in the user's training history, shared by
     every position (the default in v6-v8 and v11). With per-position negatives (v9's default),
     callers pass num_negs=0 and draw them with sample_negatives_per_position() instead.
 
@@ -155,7 +155,8 @@ def sample_batch(
 
         # Convert to set once to be more performant
         # in python 'item in list' is O(N) -> slow. 'item in set' is O(1) -> instant.
-        # we check against the full user history before truncation so negatives are truly "unseen" items.
+        # we check against the whole training history, not only the last max_len items. The validation
+        # and test items can still be drawn: leaving them out would tell the model the answer.
         seen_items = set(user_seq)
 
         # 3. Handle sequence padding or truncation depending on length of sequence

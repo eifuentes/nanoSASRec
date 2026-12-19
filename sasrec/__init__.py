@@ -23,8 +23,8 @@ import torch
 def set_seed(seed: int, deterministic: bool = False):
     """Seed Python, NumPy, and Torch RNGs for reproducible training runs.
 
-    This controls random user sampling, negative sampling via NumPy's global
-    RNG, model initialization, and CUDA RNGs when available.
+    This controls random user sampling, per-user negatives (NumPy's global RNG),
+    per-position negatives and model initialization (torch), and CUDA RNGs when available.
 
     Seeding alone makes CPU runs exact. On CUDA, a few operations sum their
     results in whatever order the GPU threads finish, so the last bits can

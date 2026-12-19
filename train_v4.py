@@ -19,7 +19,8 @@ References:
     - Huang, 2025 (arxiv: 2504.09596) - positions counted back from the predicted item
     - D'Ercoli et al., 2025 (arxiv: 2506.14692) - SASRec re-implemented on a common codebase
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - Sampled Softmax loss
-    - Krichene & Rendle, KDD 2020 - sampled evaluation metrics are inflated
+    - Krichene & Rendle, KDD 2020 (doi: 10.1145/3394486.3403226) - sampled evaluation metrics are inflated
+    - Tikhonovich et al., RecSys 2025 (arxiv: 2508.06450) - eSASRec, whose evaluation leaves out the whole history
 """
 
 import argparse
@@ -147,7 +148,8 @@ def sample_batch(
 
         # Convert to set once to be more performant
         # in python 'item in list' is O(N) -> slow. 'item in set' is O(1) -> instant.
-        # we check against the full user history before truncation so negatives are truly "unseen" items.
+        # we check against the whole training history, not only the last max_len items. The validation
+        # and test items can still be drawn: leaving them out would tell the model the answer.
         seen_items = set(user_seq)
 
         # 3. Handle sequence padding or truncation depending on length of sequence
@@ -199,16 +201,22 @@ def sample_batch(
 def init_weights(module: nn.Module, embedding_dim: int):
     """Normal init with std 1/sqrt(d), for embeddings and linear layers.
 
-    PyTorch draws embeddings from N(0, 1). The model scores an item by a dot product of the final
-    output (LayerNorm-ed, so about unit scale per feature) with the item's embedding, so with
-    N(0, 1) embeddings the scores start with a std of about sqrt(d), around 7 at d = 50. The
-    softmax over the target and its negatives then starts far from chance: v2's first-epoch loss
-    is 17.8, against 5.55 for uniform guessing. std 1/sqrt(d) starts the scores near unit scale.
-    LayerNorm weights start at 1 and biases at 0; the padding row stays zero.
+    One rule for every weight, where v1-v3 follow the SASRec authors' code (Glorot uniform, item
+    embeddings scaled by sqrt(d)). For a d x d linear layer the two give the same std. The
+    embedding tables start larger here, 0.14 against 0.024 for the items at d = 50 on ML-1M, and
+    nothing is scaled going in. On ML-1M the two score the same (CURRICULUM v4); on ML-20M, v7
+    started the authors' way ends half a point of HR@10 behind (DETAILS.md, "v7 with the SASRec
+    authors' init"). This rule is neither SASRec's init nor HSTU's: the std is the Transformer's
+    for its embedding table, without that paper's sqrt(d) scale going in (CURRICULUM,
+    Differences). Both inits are far below PyTorch's default for an embedding table, N(0, 1),
+    which trains much more slowly (DETAILS.md, "Why embedding tables start small"). LayerNorm
+    weights start at 1 and biases at 0; the padding row stays zero.
 
     The call is trunc_normal_, but nothing is cut: its default cutoffs, a=-2 and b=2, are absolute
     values, not multiples of std. At std 1/sqrt(50) = 0.14 they sit 14 std out, so this is a plain
-    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std.)
+    N(0, 1/d) in effect. (To cut at 2 std, pass a=-2 * std, b=2 * std.) One exception: about one
+    draw in 20 million lands exactly on the lower cutoff, so a model with millions of weights can
+    start with a single weight at -2 (DETAILS.md, "A stray weight in the v4-v7 init").
     """
     std = 1.0 / (embedding_dim**0.5)
     if isinstance(module, nn.Embedding):
@@ -230,7 +238,7 @@ class SelfAttention(nn.Module):
     Each position scores itself and every earlier position with softmax(Q Kᵀ / sqrt(head_dim)) and
     takes that weighted mix of their values. Each head works in its own head_dim slice of
     embedding_dim, which must divide by num_heads. Dropout on the attention weights
-    (new in v4) regularizes which positions each one attends to.
+    (new in v4) regularizes which positions each position attends to.
 
     Only later positions are masked. Padding slots before a short history stay visible as keys:
     they hold a position embedding and no item. The SASRec authors' code zeroes them instead.
@@ -243,7 +251,10 @@ class SelfAttention(nn.Module):
         # args
         self.num_heads = num_heads
 
-        # setup the attention projections
+        # setup the attention projections. No biases: the SASRec paper's Eq. 3 has none here, and its Eq. 4 gives
+        # the feed-forward layers theirs. (The SASRec authors' code has them here too, TensorFlow's default.)
+        # out_proj is the Transformer's output projection (Vaswani et al. 2017), which mixes the heads back
+        # together. The paper and the authors' code don't have one (CURRICULUM, Differences).
         self.query_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.key_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.value_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
@@ -280,13 +291,13 @@ class SelfAttention(nn.Module):
         # project query, key, value and calculate attention scores
         # each linear layer contains all weights for all heads for efficiency and later breaks them out via reshaping
 
-        # query linear layer transforms each position into "this is what I am looking for?"
+        # query linear layer transforms each position into "what am I looking for?"
         query = self.query_proj(x)  # (batch_size, seq_len, embedding_dim)
         query = query.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
         )  # (batch_size, num_heads, seq_len, head_dim)
 
-        # key linear layer transforms each position into "this is what I advertise about myself so queries can find me?"
+        # key linear layer transforms each position into "what do I offer that queries can match?"
         key = self.key_proj(key_value_input)  # (batch_size, seq_len, embedding_dim)
         key = key.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -294,7 +305,7 @@ class SelfAttention(nn.Module):
         # transpose key for future matrix multiply so dimensions line up with query tensor
         key = key.transpose(-2, -1)  # (batch_size, num_heads, head_dim, seq_len)
 
-        # value linear layer transforms each position into "this is the information I pass along when attended to?"
+        # value linear layer transforms each position into "what do I pass along when attended to?"
         value = self.value_proj(key_value_input)  # (batch_size, seq_len, embedding_dim)
         value = value.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -318,7 +329,7 @@ class SelfAttention(nn.Module):
         # apply dropout to further regularize attention task
         attn_weights = self.attn_dropout(attn_weights)
 
-        # Given the attention weights, does a weighted combination of each positions "value" representation
+        # Given the attention weights, does a weighted combination of each position's "value" representation
         attn_output = torch.matmul(attn_weights, value)  # (batch_size, num_heads, seq_len, head_dim)
         # Recombine heads by reshaping, making data layout contiguous first then condensing head_dim back to embedding_dim
         attn_output = (
@@ -384,8 +395,8 @@ class AttentionBlock(nn.Module):
         self.dropout_ffn = nn.Dropout(p=dropout_rate)
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        # forward attention: the queries always read LayerNorm(x)
         """x: (batch_size, seq_len, embedding_dim) -> the same shape."""
+        # the queries always read LayerNorm(x); the keys and values may read x (--attention-block-kv-from)
         normed = self.norm_attn(x)
         y = self.attn(normed, mask=mask, key_value_input=x if self.is_kv_from_input else None)
         # dropout on the attention sublayer's output (the dropout on the attention weights, new in
@@ -403,7 +414,7 @@ class AttentionBlock(nn.Module):
 
 
 class SASRec(nn.Module):
-    """SASRec with v4's refinements: truncated normal init, reversed position embeddings, attention
+    """SASRec with v4's refinements: normal init with std 1/sqrt(d), reversed position embeddings, attention
     dropout and a configurable feed-forward network.
 
     The output at position t is the model's guess at the embedding of item t + 1, scored against
@@ -450,7 +461,7 @@ class SASRec(nn.Module):
                 for _ in range(num_blocks)
             ]
         )
-        # Apply truncated normal weight initialization
+        # normal init with std 1/sqrt(d) (init_weights explains why nothing is truncated)
         self.apply(lambda m: init_weights(m, embedding_dim))
         # create boolean mask to protect causality in forward pass
         # aka each position not having scores associated with positions to the right of it
@@ -461,7 +472,7 @@ class SASRec(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0 -> (batch_size, seq_len, embedding_dim)."""
         batch_size, seq_len = x.size()
-        # convert item IDs to dense vectors
+        # convert item IDs to dense vectors (v1-v3 scale them by sqrt(d) here; v4's init needs no scale)
         item_embeddings = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
         # convert item positions to dense vectors
         # NOTE: Reversed positional indexing: index 0 is the most recent position, the one that
@@ -532,7 +543,7 @@ def evaluate(
         all_seqs.append(user_seq)
 
         # seen = every item the user interacted with before the ground truth, not only
-        # the last max_len the model reads. These are masked out of the ranking, as in
+        # the last max_len - 1 the model reads. These are masked out of the ranking, as in
         # eSASRec (Tikhonovich et al. 2025). This assumes no repeat consumption, which
         # holds for MovieLens: a repeated ground truth would be masked and count as a miss.
         if mode == "valid":
@@ -870,11 +881,11 @@ def main():
     for epoch in range(start_epoch, args.epochs):
         # enter train mode for model to update model params
         model.train()
-        # initialize epoch loss to log every iteration
+        # sum the loss over the epoch's batches, to log its average at the end
         epoch_loss = 0.0
         # iterate over batches per epoch and update model parameters given loss
         for batch_idx in range(batches_per_epoch):
-            # Zero out last loops gradient accumulations
+            # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
             # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
@@ -910,10 +921,11 @@ def main():
             # Calculate Sampled Softmax (SSM) loss
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
             # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
-            # about 88, and inf / inf gives NaN. This won't happen in early training but could in
-            # later epochs as the model becomes more confident. Multiplying by the padding mask
-            # below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the stable
-            # logsumexp form (sasrec/loss.py).
+            # about 88 (inf / inf gives NaN), and a probability below about 1e-45 rounds to 0, whose
+            # log is -inf. v4's small init keeps the first scores small, so this won't happen early in
+            # training, but it could later as the model becomes more confident. Multiplying by the
+            # padding mask below doesn't hide it: NaN * 0 and inf * 0 are both NaN. v7+ use the
+            # stable logsumexp form (sasrec/loss.py).
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# sweep.sh - Launch the runs behind the README benchmark table and CURRICULUM's results tables on Modal
+# sweep.sh - Launch the runs behind the README's results table and CURRICULUM's results tables on Modal
 # (ML-20M, and v4 on ML-1M). Older ablations that cite their own commit, v1-v3 and the v11 appendix aren't here.
 #
 # Usage: bash sweep.sh                # launch every run
-#        bash sweep.sh --new          # only the runs added in v1.0; the rest carry over from v0.4.0
+#        bash sweep.sh --new          # only the runs added in v0.5.0; the rest carry over from v0.4.0
 #        bash sweep.sh --dry-run      # print the numbered list instead of launching
-#        bash sweep.sh --from 2       # start at run 2 (1-based), e.g. after launching run 1 alone as a warm-up
+#        bash sweep.sh --from 2       # start at run 2 (1-based), e.g. after launching run 1 by hand as a warm-up
 #
 # The flags combine, e.g. 'bash sweep.sh --new --dry-run'.
 set -euo pipefail
@@ -23,7 +23,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Every run writes to one checkpoint folder per release, so a rerun after a code change can't resume
-# a run from older code (DETAILS.md, Checkpoints)
+# a run from older code (DETAILS.md, Checkpoints). This release is v0.5.0; its folder is named v1.0.0
+# because that was the planned version when the runs started, and renaming it would orphan their checkpoints.
 CKPT="--checkpoint-dir checkpoints/v1.0.0"
 V5_BASE="python -u train_v4.py --dataset ml-20m --dim 256 --heads 8 --batch-size 128 --num-negatives 256"
 V5="$V5_BASE $CKPT"
@@ -33,9 +34,11 @@ V5_SHORT="$V5_BASE --blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpo
 V5_AUTHORS="--attention-block-residual-from normed --attention-block-kv-from input"
 V9_LOSS="--negatives position --temperature 0.05 --l2-norm"
 
-# Added in v1.0, seed 42 unless noted. v7+ read now_ts (CURRICULUM v7), so all their runs are new.
+# Added in v0.5.0, seed 42 unless noted. v7+ read now_ts (CURRICULUM v7), so all their runs are new;
+# v4 on ML-1M was rerun for the release too.
 # The longest runs go first, so they start earliest. Launch run 1 alone first and let it finish
-# preprocessing (it fills the data volume), then run 'bash sweep.sh --new --from 2'.
+# preprocessing (it fills the data volume): copy its command from 'bash sweep.sh --new --dry-run'
+# into 'uv run modal run --detach remote.py --cmd "..."', then run 'bash sweep.sh --new --from 2'.
 NEW=(
     # v10: 16 blocks
     "python -u train_v9.py --dataset ml-20m --blocks 16 $CKPT"
@@ -57,10 +60,12 @@ NEW=(
     "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed 44 $CKPT"
     "python -u train_v9.py --dataset ml-20m --seed 43 $CKPT"
     "python -u train_v9.py --dataset ml-20m --seed 44 $CKPT"
+    # v4: the ML-1M baseline in CURRICULUM v4 (that table's v1-v3 rows come from the script printed there)
+    "python -u train_v4.py --dataset ml-1m $CKPT"
 )
 
-# Carried over from v0.4.0, seed 42. v4-v6 don't use time, and their code gives the same results
-# as at the v0.4.0 runs' commit, so these weren't rerun for v1.0.
+# Carried over from v0.4.0, seed 42. v5 and v6 don't use time, and their code gives the same results
+# as at the v0.4.0 runs' commit, so these weren't rerun for v0.5.0.
 CARRIED=(
     "python -u train_v6.py --dataset ml-20m $CKPT"
     # v5 (train_v5.sh): depth for both wirings, then which wire collapses the authors' block.
@@ -77,8 +82,6 @@ CARRIED=(
     "$V5_SHORT"
     "$V5_SHORT --attention-block-residual-from normed"
     "$V5_SHORT --attention-block-kv-from input"
-    # v4: ML-1M baseline
-    "python -u train_v4.py --dataset ml-1m $CKPT"
 )
 
 COMMANDS=("${NEW[@]}")

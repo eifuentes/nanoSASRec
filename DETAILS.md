@@ -4,39 +4,39 @@ Reference material that the [README](README.md) links to. You don't need it to f
 
 ## Remote training on Modal
 
-`remote.py` preprocesses the dataset named by `--dataset` in `--cmd` (it stops if there is none) with `data.py`'s default split, or the one its own `--split` names, mounts the local training scripts and the `sasrec/` package, adds `--device cuda`, and keeps downloaded data on a _Modal Volume_. The image has no `.git`, so it passes your local commit to the job, and the log starts with it (`git: <sha>`, ending in `-dirty` if tracked files had uncommitted changes).
+`remote.py` preprocesses the dataset named by `--dataset` in `--cmd` (and stops if there is none), using `data.py`'s default split or the one its own `--split` names. It mounts the local training scripts and the `sasrec/` package, adds `--device cuda`, and keeps downloaded data on a _Modal Volume_. The image has no `.git`, so it passes your local commit to the job, and the log starts with it (`git: <sha>`, ending in `-dirty` if tracked files had uncommitted changes).
 
 Jobs run on an A10 (24 GB), which fits every version up to 16 blocks with 256 negatives. For more, such as 16 blocks with 512 negatives per position, set `REMOTE_GPU_TYPE` to another [Modal GPU](https://modal.com/docs/guide/gpu), e.g. `REMOTE_GPU_TYPE=A100-80GB`.
 
-Before running several ML-20M jobs at once, with `sweep.sh` or by hand, run one job first and let it finish preprocessing. That fills the shared data volume, so the other jobs don't all try to download and extract the same dataset at once. If dataset processing goes wrong, you may need to wipe the _Modal Volume_.
+Before launching several ML-20M jobs at once (with `sweep.sh` or by hand), run one first and let it finish preprocessing. That fills the shared data volume, so the others don't all download and extract the dataset at the same time. If preprocessing goes wrong, you may need to wipe the _Modal Volume_.
 
 ## TF32
 
-v6+ (every script built on the `sasrec/` package) turn on TF32 matrix multiplies on CUDA (`--tf32`, on by default), as HSTU's ML-20M setup does. TF32 keeps float32's range but rounds the inputs of each multiply to 10 mantissa bits. On the A10, its peak throughput is about twice float32's, and results change only in their last digits. `--no-tf32` turns it off. It has no effect on CPU or Apple GPUs. `train_v4.py` (v4 and v5) runs in plain float32.
+v6+ (every script built on the `sasrec/` package) use TF32 matrix multiplies on CUDA, as HSTU's ML-20M setup does. `--tf32` is on by default and `--no-tf32` turns it off. TF32 keeps float32's range but rounds each multiply's inputs to 10 mantissa bits. On the A10 its peak throughput is about twice float32's, and results change only in the last digits. It does nothing on CPU or Apple GPUs. `train_v4.py` (v4 and v5) runs in plain float32.
 
 ## Memory of per-position negatives
 
-v9's negatives are drawn fresh at every position: 256 item embeddings per position, the biggest tensor in training. `sasrec/loss.py` looks them up only at positions with a real target, about half of them on ML-20M; HSTU gets the same saving from jagged tensors, which store only the real positions. On an A10 that cuts a v9 training step from 19.1 to 12.7 GiB and an epoch from about 370s to 300s, and lets 512 negatives (8 blocks) and 16 blocks (256 negatives) fit on one A10.
+v9 draws fresh negatives at every position: 256 item embeddings per position, the biggest tensor in training. `sasrec/loss.py` looks them up only at positions with a real target, about half of them on ML-20M. (HSTU gets the same saving from jagged tensors, which store only the real positions.) On an A10 this cuts a v9 training step from 19.1 to 12.7 GiB and an epoch from about 370s to 300s, and lets 512 negatives (8 blocks) and 16 blocks (256 negatives) fit on one A10.
 
-The results don't change: over 10 epochs against the loss that scored every position (same seed), the training loss stays within 0.001 and validation HR@10 within 0.1 point, the GPU's usual run-to-run noise (see below). The v7-v10 results tables in CURRICULUM were trained with it.
+The results don't change. Over 10 epochs with the same seed, against a loss that scores every position, the training loss stays within 0.001 and validation HR@10 within 0.1 point: the GPU's usual run-to-run noise (see below). CURRICULUM's v7-v10 results tables were trained this way.
 
 ## Checkpoints
 
 v4+ scripts save checkpoints so an interrupted run can pick up where it left off, on Modal or anywhere else.
 
-- **Where and when.** Every 5 epochs by default, and after the last epoch, to `checkpoints/<script>-<dataset>-seed<N>-<hash>/`. Pass `--checkpoint-every N` to save every N epochs, or `--checkpoint-every 0` to stop saving them. The hash covers the arguments that change the weights and differ from their defaults, so adding a new flag to a script doesn't rename existing runs. In v6+ it also covers a `data.py --split` other than the default, so a final fit on `--split train` starts fresh instead of resuming the run you validated.
-- **Resuming.** After any interruption (a crash, Ctrl-C, a preemption), run the same command again. It restores the model, the optimizer and all random number generators from the latest checkpoint. On Modal, checkpoints live on their own Volume and Modal re-runs the command itself, so a preempted job picks up where it left off.
-- **Extending a run.** `--epochs` is not part of the hash, so a finished run can be extended by re-running it with a larger `--epochs`. The learning rate is constant, so the result is the same as a single longer run.
+- **Where and when.** Every 5 epochs by default, and after the last epoch, to `checkpoints/<script>-<dataset>-seed<N>-<hash>/`. `--checkpoint-every N` saves every N epochs, and `--checkpoint-every 0` turns saving off. The hash covers only the arguments that change the weights and differ from their defaults, so adding a new flag to a script doesn't rename existing runs. In v6+ it also covers a `data.py --split` other than the default, so a final fit on `--split train` starts fresh instead of resuming the run you validated.
+- **Resuming.** After any interruption (a crash, Ctrl-C, a preemption), run the same command again. It restores the model, the optimizer and all random number generators from the latest checkpoint. On Modal, checkpoints live on their own Volume and Modal re-runs the command itself, so a preempted job resumes on its own.
+- **Extending a run.** `--epochs` is not part of the hash, so you can extend a finished run by re-running it with a larger `--epochs`. The learning rate is constant, so this matches one longer run.
 - **Changing code.** The hash covers arguments, not code. After changing a training script, delete its run directory (or pass a new `--checkpoint-dir`) so the run starts fresh. Changing a default is caught for you: a run saved under the old default refuses to resume and says which argument changed.
 
 ### When a resumed run matches exactly
 
 A resumed run matches an uninterrupted one exactly on CPU (`tests/test_checkpoint.py`). On GPU, two things can break that:
 
-- **Summation order.** v7+ look up a learned bias for every pair of positions, so millions of entries read the same few hundred rows of each bias table. In the backward pass, CUDA adds their gradients in whatever order its threads finish. Floating-point addition depends on order, so the last bits change from run to run, and over training that grows to the third or fourth decimal of the loss. Pass `--deterministic` to make PyTorch use fixed-order versions of those operations. Then v7+ repeat exactly too, at about 20% more time per epoch (v7 on ML-20M, A10). v4-v6 have no bias tables and repeat exactly without it.
+- **Summation order.** v7+ look up a learned bias for every pair of positions, so millions of entries read the same few hundred rows of each bias table. In the backward pass, CUDA sums their gradients in whatever order its threads finish. Floating-point addition depends on order, so the last bits change from run to run, and over training that grows to the third or fourth decimal of the loss. `--deterministic` makes PyTorch use fixed-order versions of those operations, so v7+ repeat exactly too, at about 20% more time per epoch (v7 on ML-20M, A10). v4-v6 have no bias tables and repeat exactly without it.
 - **GPU model.** Different GPU models can run different kernels, so their results differ in the last bits even with `--deterministic`. Modal's `A10` can be either an A10 or an A10G, so a run preempted on one and resumed on the other won't match exactly.
 
-This drift is noise of the same kind as changing the seed, and no larger. After 3 epochs of v7 on ML-20M it moved NDCG@10 by 0.0004 (0.1527 vs 0.1531) and left HR@10 unchanged, inside the seed-to-seed std of about 0.0008 ([Reading the Metrics](CURRICULUM.md#reading-the-metrics)). It doesn't change any conclusion in this repo.
+This drift is the same kind of noise as changing the seed, and no larger. After 3 epochs of v7 on ML-20M it moved NDCG@10 by 0.0004 (0.1527 vs 0.1531) and left HR@10 unchanged, inside the seed-to-seed std of about 0.0008 ([Reading the Metrics](CURRICULUM.md#reading-the-metrics)). It doesn't change any conclusion in this repo.
 
 ## Why embedding tables start small
 
@@ -52,9 +52,9 @@ Every version starts its embedding tables small. On ML-1M the item table's std i
 N(0, 1) tables cost v4 9 points of validation HR@10 (`big`). Two things change when the tables start larger:
 
 - **The first scores are larger.** The model scores an item by a dot product with its embedding, so the scores start about 7 times larger, and the loss starts at 17 where guessing gives 5.55.
-- **The tables are slower to change.** Adam moves a weight by at most about the learning rate per step, whatever the size of the weight or of its gradient (Kingma & Ba 2015). At learning rate 0.001, a table with std 1 needs at least 1,000 steps to move as far as its own spread: 21 of the run's 200 epochs. At std 0.14 it needs 141 steps, and at 0.024 it needs 24.
+- **The tables are slower to change.** Adam moves a weight by at most about the learning rate per step, however large the weight or its gradient (Kingma & Ba 2015). At learning rate 0.001, a table with std 1 needs at least 1,000 steps to move as far as its own spread: 21 of the run's 200 epochs. At std 0.14 it needs 141 steps, and at 0.024 it needs 24.
 
-The other two rows separate them. `big-small-scores` divides the tables by sqrt(d) wherever the model reads them, so the model starts out the way v4 does, with the same first scores and a loss near chance, but its tables are still large next to the optimizer's steps. It ends 8 points below v4. `big-fast` keeps the large first scores and gives the two tables a learning rate sqrt(d) ≈ 7 times higher, so they change as fast for their size as v4's do. It ends where v4 does. What costs is the slow tables, not the large first scores.
+The other two rows pull these apart. `big-small-scores` divides the tables by sqrt(d) wherever the model reads them, so it starts out like v4, with the same first scores and a loss near chance, but its tables are still large next to the optimizer's steps. It ends 8 points below v4. `big-fast` keeps the large first scores but gives the two tables a learning rate sqrt(d) ≈ 7 times higher, so they change as fast for their size as v4's do. It ends where v4 does. The cost comes from the slow tables, not the large first scores.
 
 v1 shows the same cost on the SASRec paper's protocol: more than 8 points of HR@10 ([CURRICULUM v1](CURRICULUM.md#v1-vanilla-sasrec--bce-loss)).
 
@@ -114,13 +114,13 @@ v1-v3 start the way the SASRec authors' code does. v4-v7 draw every weight from 
 | v7 as written | std 0.0625 | 0.0625 | 0.0625 | 0.3996 | 0.2373 | 0.3656 | 0.2202 |
 | The authors' init | std 0.0086 | 0.138 (× sqrt(d)) | 0.066 | 0.3945 | 0.2347 | 0.3603 | 0.2169 |
 
-The authors' init ends 0.5 points of HR@10 behind, on validation and on test. That is beyond the noise between two single runs, about 0.3 points ([Reading the Metrics](CURRICULUM.md#reading-the-metrics)), and it is one seed of each. On validation the two were level at epochs 10 and 20 (0.3593 against 0.3606 at epoch 20), and the authors' init was 0.4 to 0.6 points behind at every check from epoch 30 on.
+The authors' init ends 0.5 points of HR@10 behind on both validation and test. That is beyond the noise between two single runs (about 0.3 points, [Reading the Metrics](CURRICULUM.md#reading-the-metrics)), though it is one seed of each. On validation the two were level at epochs 10 and 20 (0.3593 against 0.3606 at epoch 20), and the authors' init was 0.4 to 0.6 points behind at every check from epoch 30 on.
 
-The second row starts v7 the way v1-v3 start: both embedding tables and every linear weight are drawn Glorot uniform, and the item embeddings are multiplied by sqrt(d) going in. The relative bias tables, which v1-v3 don't have, start as in v7. So the item table, which the scores read, starts 7 times smaller, and the items go in at twice the size of the positions where v7 has them at the same size. We haven't tested which of the two matters.
+The second row starts v7 the way v1-v3 start: both embedding tables and every linear weight are drawn Glorot uniform, and the item embeddings are multiplied by sqrt(d) going in. The relative bias tables, which v1-v3 lack, start as in v7. So two things differ: the item table, which the scores read, starts 7 times smaller, and the items go in at twice the size of the positions, where v7 has them equal. We haven't tested which of the two matters.
 
 Half a point matters when v7 is compared with HSTU. v8, HSTU's layer with v7's loss, scores 0.3913 on validation and 0.3582 on test. That is 0.8 and 0.7 points behind v7 as written, and 0.3 and 0.2 behind v7 with the authors' init, at the edge of the noise on validation and inside it on test.
 
-Under v9's recipe (`--negatives position --temperature 0.05 --l2-norm`), where SASRec's block leads HSTU's by 0.45 points over three seeds, the gap goes away. Here is the same script with those three flags, one run at commit `06cf12e`, against the release runs at `b910df8` (8 blocks, 100 epochs):
+Under v9's recipe (`--negatives position --temperature 0.05 --l2-norm`), where SASRec's block leads HSTU's by 0.45 points over three seeds, the gap between the two inits goes away. Here is the same script with those three flags, one run at commit `06cf12e`, against the release runs at `b910df8` (8 blocks, 100 epochs):
 
 | v7 + v9's recipe on ML-20M | Val HR@10 | Test HR@10 | Test NDCG@10 |
 |----------------------------|-----------|------------|--------------|
@@ -131,7 +131,7 @@ Under v9's recipe (`--negatives position --temperature 0.05 --l2-norm`), where S
 
 The authors' init lands within 0.15 points of v7 as written on every metric, a tie, and next to the mean of its three seeds. It is 0.5 points of test HR@10 and 0.3 of NDCG@10 ahead of v9's mean, beyond the noise for one run against a mean of three (about 0.26 points of HR@10). So under the recipe, the lead of SASRec's block over HSTU's doesn't come from v4-v7's init. On validation the authors' init was ahead early (0.35 points at epoch 10, 0.18 at epoch 50) and within 0.1 from epoch 60 on. We haven't tested why the recipe removes the gap.
 
-The rule isn't better everywhere: on HSTU's layer it is 0.9 points behind HSTU's own init ([CURRICULUM v8](CURRICULUM.md#v8-hstu)).
+v4-v7's init isn't better everywhere: on HSTU's layer it is 0.9 points behind HSTU's own init ([CURRICULUM v8](CURRICULUM.md#v8-hstu)).
 
 <details>
 <summary>The script that produced the second row</summary>
@@ -185,13 +185,13 @@ v4-v7 draw their starting weights with `nn.init.trunc_normal_(weight, std=1/sqrt
 
 An ML-20M model has about 10 million weights, so a run has a bit less than an even chance of starting with one such weight. At seed 42, every v5-v7 run in `sweep.sh` does (they share one random stream), usually in the item embedding table. ML-1M models are about 50 times smaller, and v4's run has none.
 
-We found no effect on the results. By the end of training the weight no longer stands out. In the release run of v7 it ends at -2.66, when the std of the item embeddings has grown from 0.06 to 1.1; in the seed-43 run of v7 with v9's recipe it ends at -0.27. And of the three seeds of v7 with v9's recipe, 42 and 43 start with a stray weight and 44 doesn't; their test HR@10 is 0.3713, 0.3726 and 0.3726.
+We found no effect on the results. By the end of training the weight no longer stands out: in the release run of v7 it ends at -2.66, by which time the item embeddings' std has grown from 0.06 to 1.1, and in the seed-43 run of v7 with v9's recipe it ends at -0.27. Of the three seeds of v7 with v9's recipe, 42 and 43 start with a stray weight and 44 doesn't; their test HR@10 is 0.3713, 0.3726 and 0.3726.
 
 The call stays as it is because the v4-v7 results were trained with it, and changing it would change every starting weight. v8+ use HSTU's init, which doesn't have this case.
 
 ## Biases and the output projection in attention
 
-The attention in v1-v7 has four linear layers: the query, key and value projections and an output projection. None has a bias. The two feed-forward layers do. The rule is that a linear layer has a bias where the papers' equations write one. That is not how most code reads, the authors' own included:
+The attention in v1-v7 has four linear layers (the query, key and value projections and an output projection), and none has a bias. The two feed-forward layers do. The rule is that a linear layer has a bias where the papers' equations write one. Most code, the authors' own included, does otherwise:
 
 | | Bias on Q, K and V | Output projection | Bias in the feed-forward layers |
 |---|--------------------|-------------------|---------------------------------|
@@ -201,11 +201,11 @@ The attention in v1-v7 has four linear layers: the query, key and value projecti
 | PyTorch's `nn.MultiheadAttention`, used by the common PyTorch port, RecTools and eSASRec | yes | yes, with a bias | not part of it |
 | v1-v7 | no | yes, without a bias | yes |
 
-- **The biases in code are defaults.** TensorFlow's dense layer, PyTorch's `nn.Linear` and `nn.MultiheadAttention` all add a bias unless told not to. Neither the SASRec paper nor the Transformer paper (Vaswani et al. 2017) writes one on these projections.
-- **They have little to do here.** A bias on the keys changes nothing: it adds the same amount to every score a query compares, and softmax ignores that. A bias on the values or on the output projection adds one fixed vector to every position's output, because softmax weights sum to 1. The feed-forward's last bias already adds a fixed vector to every position. Only a bias on the queries gives the model something new: a score for each key that doesn't depend on which position is asking.
+- **The biases in code are defaults.** TensorFlow's dense layer, PyTorch's `nn.Linear` and `nn.MultiheadAttention` all add a bias unless told not to. Neither the SASRec paper nor the Transformer paper writes one on these projections.
+- **They have little to do here.** A bias on the keys changes nothing: it adds the same amount to every score a query compares, and softmax ignores that. A bias on the values or on the output projection adds one fixed vector to every position's output (softmax weights sum to 1), which the feed-forward's last bias already does. Only a bias on the queries gives the model something new: a score for each key that doesn't depend on which position is asking.
 - **The output projection is the Transformer's.** With one head, as in v1-v4, it adds nothing the value projection couldn't do alone, since two matrices applied in a row are one matrix. With several heads (v5+), each head works in its own slice of the vector, and the output projection lets every head write to all of it.
 
-To see whether any of this moves the results, here is `train_v1.py` on ML-1M with each layout (200 epochs, seed 42, on a MacBook GPU with `--device mps`, commit `da1f647`):
+Does any of this move the results? Here is `train_v1.py` on ML-1M with each layout (200 epochs, seed 42, on a MacBook GPU with `--device mps`, commit `da1f647`):
 
 | Attention layout | Bias on Q, K and V | Output projection | Test HR@10 | Test NDCG@10 | Full-catalog val HR@10 | Full-catalog test HR@10 |
 |------------------|--------------------|-------------------|------------|--------------|------------------------|-------------------------|
@@ -216,7 +216,7 @@ To see whether any of this moves the results, here is `train_v1.py` on ML-1M wit
 
 The first two metrics are v1's own, against 100 sampled items; the last two rank against the whole catalog (CURRICULUM v4).
 
-The four layouts are within a point of each other on every metric. A single run carries about 0.5 points of test-set noise on the sampled metric and 0.6 against the full catalog, and two Mac runs of the same command differ by about 0.2. The two layouts without biases score a little higher against the full catalog, by less than a point. Nothing here favors adding the biases, so v1-v7 keep the paper's equations. We haven't run this comparison on ML-20M.
+The four layouts are within a point of each other on every metric. A single run carries about 0.5 points of test-set noise on the sampled metric and 0.6 against the full catalog, and two Mac runs of the same command differ by about 0.2. The two layouts without biases score a little higher against the full catalog. Nothing here favors adding the biases, so v1-v7 keep the paper's equations. We haven't run this comparison on ML-20M.
 
 <details>
 <summary>The script that produced the four rows</summary>
@@ -268,7 +268,7 @@ train_v1.main()
 
 </details>
 
-**v8+ and the bias HSTU's equation writes.** v8+ follow the setup behind HSTU's ML-20M results: no bias on the projection that makes U, V, Q and K, and one on the output projection. The HSTU paper's equation writes a bias on both, so v8+ leave one out. HSTU's code goes both ways: the setup behind the paper's ML-20M numbers has no bias there, and a later release of the layer has one, starting at zero. Here is v8 on ML-20M with that bias added (8 blocks, 50 epochs, seed 42, on a Modal A10; v8's row is the first 50 epochs of the release run at commit `b910df8`, and the other ran at `bbb330d`). The bias starts at zero, so the two models start from the same weights and compute the same thing before training.
+**v8+ and the bias HSTU's equation writes.** The HSTU paper's equation writes a bias on both the projection that makes U, V, Q and K and the output projection. HSTU's code goes both ways on the first: the setup behind the paper's ML-20M numbers has no bias there, and a later release of the layer has one, starting at zero. v8+ follow the ML-20M setup, so they leave that bias out and keep the one on the output projection. Here is v8 on ML-20M with the bias added (8 blocks, 50 epochs, seed 42, on a Modal A10; v8's row is the first 50 epochs of the release run at commit `b910df8`, and the other ran at `bbb330d`). The bias starts at zero, so the two models start from the same weights and compute the same thing before training.
 
 | Validation HR@10 at epoch | 10 | 20 | 30 | 40 | 50 |
 |---------------------------|----|----|----|----|----|

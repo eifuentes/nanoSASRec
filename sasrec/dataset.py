@@ -2,8 +2,8 @@
 dataset.py - data loading and batch sampling for nanoSASRec v6+ (train_v4.py has its own copy)
 
 data.py writes each dataset's split once: per user, the training sequence, the second-to-last
-item (validation) and the last item (test), oldest first. With `data.py --split train-test` or
-`--split train`, the validation and test lists are empty. load_data() reads it.
+item (validation) and the last item (test), oldest first. With `data.py --split train-test` the
+validation list is empty; with `--split train` both are. load_data() reads it.
 
 Training is next-item prediction at every position. sample_batch() turns a user's sequence
 [a, b, c, d] into input [a, b, c] and targets [b, c, d], left-padded with 0 to a fixed length,

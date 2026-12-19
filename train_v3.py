@@ -109,7 +109,8 @@ def sample_batch(
 
         # Convert to set once to be more performant
         # in python 'item in list' is O(N) -> slow. 'item in set' is O(1) -> instant.
-        # we check against the full user history before truncation so negatives are truly "unseen" items.
+        # we check against the whole training history, not only the last max_len items. The validation
+        # and test items can still be drawn: leaving them out would tell the model the answer.
         seen_items = set(user_seq)
 
         # 3. Handle sequence padding or truncation depending on length of sequence
@@ -385,7 +386,7 @@ def evaluate(
 ) -> Tuple[float, float]:
     """Sampled HR@K and NDCG@K, the SASRec paper's protocol.
 
-    The held-out item is ranked against 100 random items the user hasn't interacted with.
+    The held-out item is ranked against 100 random items that aren't in the history before it.
     mode="valid" reads the training history and ranks the validation item; mode="test" reads
     train + validation and ranks the test item. Fast, but sampled metrics run higher than ranking
     the whole catalog and can reorder models (Krichene & Rendle 2020), so v4 ranks the full catalog.

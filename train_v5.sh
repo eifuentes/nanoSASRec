@@ -65,7 +65,7 @@ run() {
 
 # Step 1: which wire collapses the authors' block. The run directory ignores --epochs, so
 # without its own --checkpoint-dir the 3-epoch pre-LN run would share a directory with the
-# 50-epoch one below, and whichever ran second would resume from the other.
+# 50-epoch one below, which would then resume from its checkpoint.
 SHORT=(--blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpoints/v5-3-epochs)
 run "pre-ln_blocks8_3-epochs" "${SHORT[@]}"
 run "residual-from-normed_blocks8_3-epochs" "${SHORT[@]}" --attention-block-residual-from normed

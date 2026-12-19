@@ -70,7 +70,8 @@ def rank_held_out(
     split has no validation item).
 
     The ground truth is ranked against every item in the catalog except the ones
-    already in the user's input history. Both splits use the full catalog: metrics
+    already in the user's history (all of it, not only the items the model reads).
+    Both splits use the full catalog: metrics
     from 100 sampled negatives are inflated and can change which model looks better
     (Krichene & Rendle, KDD 2020). Validation and test numbers are therefore on the
     same scale.
@@ -134,7 +135,7 @@ def rank_held_out(
             all_ts.append(ts_seq + [now_ts])
 
         # seen = every item the user interacted with before the ground truth, not only
-        # the last max_len the model reads. These are masked out of the ranking, as in
+        # the last max_len - 1 the model reads. These are masked out of the ranking, as in
         # eSASRec (Tikhonovich et al. 2025). This assumes no repeat consumption, which
         # holds for MovieLens: a repeated ground truth would be masked and count as a miss.
         all_users.append(user)
@@ -317,7 +318,7 @@ def demo(
             output = model(input_seq)
         pred = output[:, -1, :]  # (1, embedding_dim)
 
-    # full-catalog scoring using shared helper
+    # full-catalog scoring
     all_items = torch.arange(1, num_items + 1, device=device)
     all_item_embs = model.item_embedding_table(all_items)
 

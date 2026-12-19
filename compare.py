@@ -83,7 +83,7 @@ def build_model(script: str, args: argparse.Namespace, num_items: int) -> torch.
         return HSTU(**shared, norm_affine=args.norm_affine, phi1=args.phi1, final_norm=not args.l2_norm)
     if script == "train_v11":
         return HSTU(**shared)
-    raise ValueError(f"compare.py reads runs of train_v6.py to train_v11.py, not {script}")
+    raise ValueError(f"compare.py reads runs of train_v6.py to train_v9.py and train_v11.py, not {script}")
 
 
 def load_run(run_dir: str, num_items: int, device: torch.device) -> Tuple[torch.nn.Module, argparse.Namespace, str]:

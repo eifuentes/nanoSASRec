@@ -52,8 +52,8 @@ checkpoint_volume = modal.Volume.from_name("nanoSASRec-checkpoints", create_if_m
 def train(cmd: str, split: str = "train-valid-test", git_sha: str = "unknown"):
     """Preprocess the dataset named in cmd onto the data volume with data.py --split, then run cmd in /app.
 
-    git_sha is the launching machine's commit: the image has no .git, so the training script reads it
-    from NANOSASREC_GIT_SHA (sasrec.get_git_sha) and prints it at the top of the log.
+    git_sha is the launching machine's commit: the image has no .git, so v4+ training scripts read it
+    from NANOSASREC_GIT_SHA (get_git_sha in train_v4.py and in sasrec/) and print it at the top of the log.
     """
     import re
     import subprocess

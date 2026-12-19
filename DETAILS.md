@@ -1,6 +1,6 @@
 # Extended Details
 
-Running at scale, and side studies that the [README](README.md), [BENCHMARKS](BENCHMARKS.md) and [CURRICULUM](CURRICULUM.md) link to. You don't need it to follow the curriculum.
+Running at scale, and side studies that the [README](README.md), [BENCHMARKS](BENCHMARKS.md) and [CURRICULUM](CURRICULUM.md) link to. You don't need it to follow the curriculum. Commits cited here that aren't on main belong to the pull requests that became v0.4.0 and v0.5.0; the top of [CURRICULUM](CURRICULUM.md) says how to fetch them.
 
 ## Remote training on Modal
 
@@ -14,7 +14,7 @@ REMOTE_GPU_TYPE=A100-80GB uv run modal run --detach remote.py --cmd "python -u t
 
 `--cmd` must pass `--dataset`. `bash sweep.sh` launches the runs behind the README's results table and CURRICULUM's results tables this way (`--dry-run` lists them); the older ablations, v1-v3 and the appendix aren't in it. Any GPU machine where `uv sync` runs works too, such as [Lambda](https://lambda.ai/instances) or [Lightning AI](https://lightning.ai/) (this project is not sponsored).
 
-`remote.py` preprocesses the dataset named by `--dataset` in `--cmd` (and stops if there is none), using `data.py`'s default split or the one its own `--split` names. It mounts the local training scripts and the `sasrec/` package, adds `--device cuda`, and keeps downloaded data on a _Modal Volume_. The image has no `.git`, so it passes your local commit to the job, and the log starts with it (`git: <sha>`, ending in `-dirty` if tracked files had uncommitted changes).
+`remote.py` preprocesses the dataset named by `--dataset` in `--cmd` (and stops if there is none), using `data.py`'s default split or the one its own `--split` names. It mounts the local training scripts and the `sasrec/` package, adds `--device cuda`, and keeps downloaded data on a _Modal Volume_. The image has no `.git`, so it passes your local commit to the job, and v4+ logs start with it (`git: <sha>`, ending in `-dirty` if tracked files had uncommitted changes).
 
 Jobs run on an A10 (24 GB), which fits every version up to 16 blocks with 256 negatives. For more, such as 16 blocks with 512 negatives per position, set `REMOTE_GPU_TYPE` to another [Modal GPU](https://modal.com/docs/guide/gpu), e.g. `REMOTE_GPU_TYPE=A100-80GB`.
 
@@ -28,7 +28,7 @@ v6+ (every script built on the `sasrec/` package) use TF32 matrix multiplies on 
 
 v9 draws fresh negatives at every position: 256 item embeddings per position, the biggest tensor in training. `sasrec/loss.py` looks them up only at positions with a real target, about half of them on ML-20M. (HSTU gets the same saving from jagged tensors, which store only the real positions.) On an A10 this cuts a v9 training step from 19.1 to 12.7 GiB and an epoch from about 370s to 300s, and lets 512 negatives (8 blocks) and 16 blocks (256 negatives) fit on one A10.
 
-The results don't change. Over 10 epochs with the same seed, against a loss that scores every position, the training loss stays within 0.001 and validation HR@10 within 0.1 point: the GPU's usual run-to-run noise (see below). CURRICULUM's v7-v10 results tables were trained this way.
+The results don't change. Over 10 epochs with the same seed, against a loss that scores every position, the training loss stays within 0.001 and validation HR@10 within 0.1 point: the GPU's usual run-to-run noise (see below). The release runs that draw negatives per position (v9, v10 and v7 + v9's recipe) were trained this way.
 
 ## Checkpoints
 
@@ -197,11 +197,11 @@ An ML-20M model has about 10 million weights, so a run has a bit less than an ev
 
 We found no effect on the results. By the end of training the weight no longer stands out: in the release run of v7 it ends at -2.66, by which time the item embeddings' std has grown from 0.06 to 1.1, and in the seed-43 run of v7 with v9's recipe it ends at -0.27. Of the three seeds of v7 with v9's recipe, 42 and 43 start with a stray weight and 44 doesn't; their test HR@10 is 0.3713, 0.3726 and 0.3726.
 
-The call stays as it is because the v4-v7 results were trained with it, and changing it would change every starting weight. v8+ use HSTU's init, which doesn't have this case.
+The call stays as it is in 0.5.0 because the v4-v7 results were trained with it, and changing it would change every starting weight; 1.0 replaces this init ([CURRICULUM](CURRICULUM.md#differences)). v8+ use HSTU's init, which doesn't have this case.
 
 ## Biases and the output projection in attention
 
-The attention in v1-v7 has four linear layers (the query, key and value projections and an output projection), and none has a bias. The two feed-forward layers do. The rule is that a linear layer has a bias where the papers' equations write one. Most code, the authors' own included, does otherwise:
+The attention in v1-v7 has four linear layers (the query, key and value projections and an output projection), and none has a bias. The two feed-forward layers do. The rule in v1-v7 is that a linear layer has a bias where the papers' equations write one. Most code, the authors' own included, does otherwise:
 
 | | Bias on Q, K and V | Output projection | Bias in the feed-forward layers |
 |---|--------------------|-------------------|---------------------------------|
@@ -278,7 +278,7 @@ train_v1.main()
 
 </details>
 
-**v8+ and the bias HSTU's equation writes.** The HSTU paper's equation writes a bias on both the projection that makes U, V, Q and K and the output projection. HSTU's code goes both ways on the first: the setup behind the paper's ML-20M numbers has no bias there, and a later release of the layer has one, starting at zero. v8+ follow the ML-20M setup, so they leave that bias out and keep the one on the output projection. Here is v8 on ML-20M with the bias added (8 blocks, 50 epochs, seed 42, on a Modal A10; v8's row is the first 50 epochs of the release run at commit `b910df8`, and the other ran at `bbb330d`). The bias starts at zero, so the two models start from the same weights and compute the same thing before training.
+**v8+ and the bias HSTU's equation writes.** The HSTU paper's equation writes a bias on both the projection that makes U, V, Q and K and the output projection. HSTU's code goes both ways on the first: the setup behind the paper's ML-20M numbers has no bias there, and a later release of the layer has one, starting at zero. v8+ follow the ML-20M setup, so they leave that bias out and keep the one on the output projection. So no version has a bias on the projections that feed attention. Here is v8 on ML-20M with the bias added (8 blocks, 50 epochs, seed 42, on a Modal A10; v8's row is the first 50 epochs of the release run at commit `b910df8`, and the other ran at `bbb330d`). The bias starts at zero, so the two models start from the same weights and compute the same thing before training.
 
 | Validation HR@10 at epoch | 10 | 20 | 30 | 40 | 50 |
 |---------------------------|----|----|----|----|----|

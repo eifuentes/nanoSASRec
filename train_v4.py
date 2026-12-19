@@ -148,7 +148,8 @@ def sample_batch(
 
         # Convert to set once to be more performant
         # in python 'item in list' is O(N) -> slow. 'item in set' is O(1) -> instant.
-        # we check against the full user history before truncation so negatives are truly "unseen" items.
+        # we check against the whole training history, not only the last max_len items. The validation
+        # and test items can still be drawn: leaving them out would tell the model the answer.
         seen_items = set(user_seq)
 
         # 3. Handle sequence padding or truncation depending on length of sequence
@@ -542,7 +543,7 @@ def evaluate(
         all_seqs.append(user_seq)
 
         # seen = every item the user interacted with before the ground truth, not only
-        # the last max_len the model reads. These are masked out of the ranking, as in
+        # the last max_len - 1 the model reads. These are masked out of the ranking, as in
         # eSASRec (Tikhonovich et al. 2025). This assumes no repeat consumption, which
         # holds for MovieLens: a repeated ground truth would be masked and count as a miss.
         if mode == "valid":

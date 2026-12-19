@@ -83,7 +83,7 @@ def sample_batch(
 
     Each history is cut to its last max_len items and left-padded with 0. The input is seq[:-1] and
     the targets are seq[1:], so position t is trained to predict item t + 1. Each position also gets
-    one random item the user hasn't interacted with as its negative.
+    one random item from outside the user's training history as its negative.
 
     Returns:
         input_seq, pos_seq, neg_seq: NumPy arrays, each (batch_size, max_len - 1)
@@ -110,8 +110,9 @@ def sample_batch(
             user_seq = pad_seq + user_seq
         # shift by one: position t reads items up to t and is trained to predict item t + 1
         input_user_seq, target_user_seq = user_seq[:-1], user_seq[1:]  # each seq is max_len - 1
-        # select random negatives from items the user has never interacted with (the full history,
-        # not only the last max_len). Simple and readable for v1; later samplers use faster rejection sampling.
+        # select random negatives from items outside the user's training history (all of it, not only the
+        # last max_len). The validation and test items can still be drawn: leaving them out would tell the
+        # model the answer. Simple and readable for v1; later samplers use faster rejection sampling.
         item_neg_pool = sorted(set(range(1, num_items + 1)) - set(user_train[user_id]))
         random_neg_seq = random.sample(item_neg_pool, k=len(target_user_seq))
         # move list of ints into numpy arrays
@@ -369,7 +370,7 @@ def evaluate(
 ) -> Tuple[float, float]:
     """Sampled HR@K and NDCG@K, the SASRec paper's protocol.
 
-    The held-out item is ranked against 100 random items the user hasn't interacted with.
+    The held-out item is ranked against 100 random items that aren't in the history before it.
     mode="valid" reads the training history and ranks the validation item; mode="test" reads
     train + validation and ranks the test item. Fast, but sampled metrics run higher than ranking
     the whole catalog and can reorder models (Krichene & Rendle 2020), so v4 ranks the full catalog.

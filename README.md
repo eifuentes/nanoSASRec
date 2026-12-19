@@ -4,7 +4,7 @@ The simplest, most readable implementation of Self-Attentive Sequential Recommen
 
 The official curriculum is 10 versions: eight training scripts plus two depth sweeps, v5 for SASRec and v10 for HSTU. v1-v4 are single files you can read top to bottom; v6+ share a small `sasrec/` package.
 
-Inspired by [nanoGPT](https://github.com/karpathy/nanoGPT): every training version is runnable directly, every design decision cites a paper, and every version has a concrete reproduction target.
+Inspired by [nanoGPT](https://github.com/karpathy/nanoGPT): every training version is runnable directly, design decisions cite a paper or say where they depart from one, and every version has a concrete reproduction target.
 
 ## Why this exists
 
@@ -55,11 +55,11 @@ A hand-picked test user, scored by v4 on ML-1M. The model never trains on the gr
 | `train_v5.sh` | Depth and block-wiring ablation (2/4/8/16 blocks) | ML-20M | Depth helps with pre-LN blocks; the original code's wiring fails to train from 8 blocks |
 | `train_v6.py` | Gated residuals (ReZero) | ML-20M | 8 blocks with ReZero match 16 blocks without it |
 | `train_v7.py` | Relative position + time bias, from HSTU | ML-20M | Adds 4.1 points of HR@10 to SASRec, nearly all from time (with MovieLens caveats, see [BENCHMARKS](BENCHMARKS.md#reading-the-results-table)) |
-| `train_v8.py` | HSTU's layer | ML-20M | Behind SASRec's layer with the same loss |
+| `train_v8.py` | HSTU's layer | ML-20M | Behind SASRec's layer with the same loss; most of that gap is v4-v7's init |
 | `train_v9.py` | HSTU's training recipe: L2 norm, temperature, negatives per position | ML-20M | Adds 0.9 points to HSTU and 0.6 to SASRec |
 | `train_v10.sh` | HSTU depth sweep (4/8/16 blocks) | ML-20M | Depth helps; SASRec with HSTU's bias and recipe stays slightly ahead |
 
-Read v1-v10 in order, or jump to any version. The terms in the table are defined in [CURRICULUM.md](CURRICULUM.md#terms).
+Read v1-v10 in order, or jump to any version. The terms in the table are defined in [CURRICULUM.md](CURRICULUM.md#terms), and HR@10 in [Reading the Metrics](CURRICULUM.md#reading-the-metrics).
 
 ## Results
 
@@ -80,7 +80,7 @@ Full-catalog test metrics on ML-20M (dim 256, 8 heads, 100 epochs, seed 42, one 
 
 **The main finding:** SASRec with HSTU's relative bias and training recipe is slightly ahead of HSTU, at 8 blocks (by 0.45 points of test HR@10, averaged over three seeds each) and at 16 (by 0.6, one seed). HSTU's layer on its own is behind SASRec's (v8 against v7), though about half a point of that gap comes from v4-v7's weight init ([BENCHMARKS](BENCHMARKS.md#reading-the-results-table)). On ML-20M, HSTU's gains come from its bias, its recipe and depth.
 
-A gap under about 0.3 points of HR@10 between two single runs is a tie, and from v7 on, part of these scores comes from quirks in MovieLens timestamps. [BENCHMARKS.md](BENCHMARKS.md) covers both, along with the datasets, the evaluation protocol, how to reproduce every row and how these numbers compare with published results.
+A gap under about 0.3 points of HR@10 between two single runs is a tie. Part of every score here comes from how MovieLens stores ratings saved in the same second, most of all from v7 on. [BENCHMARKS.md](BENCHMARKS.md) covers both, along with the datasets, the evaluation protocol, how to reproduce every row and how these numbers compare with published results.
 
 ## Where to go next
 

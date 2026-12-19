@@ -116,13 +116,13 @@ class SelfAttention(nn.Module):
         # project query, key, value and calculate attention scores
         # each linear layer contains all weights for all heads for efficiency and later breaks them out via reshaping
 
-        # query linear layer transforms each position into "this is what I am looking for"
+        # query linear layer transforms each position into "what am I looking for?"
         query = self.query_proj(x)  # (batch_size, seq_len, embedding_dim)
         query = query.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
         )  # (batch_size, num_heads, seq_len, head_dim)
 
-        # key linear layer transforms each position into "this is what I advertise about myself so queries can find me"
+        # key linear layer transforms each position into "what do I offer that queries can match?"
         key = self.key_proj(x)  # (batch_size, seq_len, embedding_dim)
         key = key.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -130,7 +130,7 @@ class SelfAttention(nn.Module):
         # transpose key for future matrix multiply so dimensions line up with query tensor
         key = key.transpose(-2, -1)  # (batch_size, num_heads, head_dim, seq_len)
 
-        # value linear layer transforms each position into "this is the information I pass along when attended to"
+        # value linear layer transforms each position into "what do I pass along when attended to?"
         value = self.value_proj(x)  # (batch_size, seq_len, embedding_dim)
         value = value.view(batch_size, seq_len, self.num_heads, head_dim).transpose(
             1, 2
@@ -234,7 +234,8 @@ class AttentionBlock(nn.Module):
         # forward attention (with relative position and/or temporal bias if provided)
         y = self.norm_attn(x)
         y = self.attn(y, mask=mask, bias=bias)
-        # apply attention dropout
+        # dropout on the attention sublayer's output (the dropout on the attention weights, new in
+        # v4, is inside SelfAttention)
         y = self.dropout_attn(y)
         # residual connection: add original input back so gradients
         # can flow without having to go through attention
@@ -296,7 +297,7 @@ class SASRec(nn.Module):
         self.item_embedding_table = nn.Embedding(
             num_embeddings=num_items + 1, embedding_dim=embedding_dim, padding_idx=0
         )
-        # absolute position embeddings (v4+), one learned vector per slot, added to the item embeddings
+        # absolute position embeddings, one learned vector per slot, added to the item embeddings
         if abs_pos_emb:
             # max_seq_len - 1 because the shifted input/target split reduces sequence length by 1
             self.position_embedding_table = nn.Embedding(num_embeddings=max_seq_len - 1, embedding_dim=embedding_dim)

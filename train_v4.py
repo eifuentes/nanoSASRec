@@ -727,9 +727,9 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
     name as a new run with the new default; this stops it resuming.
     """
     paths = sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True)
-    # A longer run of the same command may have saved later epochs here (v5 extends its 50-epoch
-    # runs to 100). A run asked for fewer epochs must not load them, or it would report their
-    # metrics as its own. A checkpoint's file name is epoch_XXXX.pt.
+    # A longer run of the same command may have saved later epochs here. A run asked for fewer
+    # epochs must not load them, or it would report their metrics as its own. A checkpoint's file
+    # name is epoch_XXXX.pt.
     paths = [p for p in paths if int(os.path.basename(p)[len("epoch_") : -len(".pt")]) <= args.epochs]
     for path in paths:
         try:

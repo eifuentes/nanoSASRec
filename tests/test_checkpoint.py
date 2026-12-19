@@ -132,8 +132,8 @@ def test_resumed_run_matches_uninterrupted_run(script, tiny_data_dir, tmp_path, 
 
 @pytest.mark.parametrize("script", ["train_v4.py", "train_v9.py"])
 def test_a_shorter_rerun_reports_its_own_epoch(script, tiny_data_dir, tmp_path, monkeypatch, capsys):
-    # v5 extends its 50-epoch runs to 100 in the same run directory. Asking for 50 epochs again
-    # must load the 50-epoch checkpoint, not the 100-epoch one under a "[Epochs 50]" label.
+    # A run can be extended in its run directory by asking for more epochs. Asking for the shorter
+    # length again must load that length's checkpoint, not the later one under a "[Epochs 1]" label.
     _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
     capsys.readouterr()
     _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)

@@ -6,8 +6,8 @@
 #      pre-LN, then each of the authors' two changes on its own. The collapse shows
 #      from epoch 1, so 3 epochs are enough, and these finish first (~15 min each).
 #   2. Depth scaling at 2, 4, 8 and 16 blocks, for pre-LN (the default) and for the
-#      authors' block (both wiring flags flipped), 50 epochs each. Shallow runs go
-#      first, so the 2- and 4-block comparisons are done before the long runs start.
+#      authors' block (both wiring flags flipped), 100 epochs each, like v6+. Shallow
+#      runs go first, so the 2- and 4-block comparisons are done before the long runs start.
 # See CURRICULUM v5 for the results.
 #
 # Usage: bash train_v5.sh [device]
@@ -20,7 +20,7 @@ DATASET="ml-20m"
 DIM=256
 HEADS=8
 BATCH_SIZE=128
-EPOCHS=50
+EPOCHS=100
 EVAL_EVERY=10
 NUM_NEGATIVES=256
 SEED=42
@@ -65,7 +65,7 @@ run() {
 
 # Step 1: which wire collapses the authors' block. The run directory ignores --epochs, so
 # without its own --checkpoint-dir the 3-epoch pre-LN run would share a directory with the
-# 50-epoch one below, which would then resume from its checkpoint.
+# 100-epoch one below, which would then resume from its checkpoint.
 SHORT=(--blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpoints/v5-3-epochs)
 run "pre-ln_blocks8_3-epochs" "${SHORT[@]}"
 run "residual-from-normed_blocks8_3-epochs" "${SHORT[@]}" --attention-block-residual-from normed
@@ -81,6 +81,4 @@ echo ""
 echo "========================================================================="
 echo "  Done! Logs saved to $LOG_DIR/"
 echo "  Compare final metrics across block counts and wirings."
-echo "  The 100-epoch v5 rows in CURRICULUM v6, v10 and the README re-run the pre-LN commands"
-echo "  with --epochs 100, which resumes each 50-epoch run."
 echo "========================================================================="

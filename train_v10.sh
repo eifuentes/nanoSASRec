@@ -4,9 +4,9 @@
 # HSTU's headline claim is that it scales. This runs train_v9.py (the HSTU layer with HSTU's
 # training recipe) at 4, 8 and 16 blocks on ML-20M, 100 epochs each, shallow runs first.
 # 16 blocks with 8 heads of 32 dimensions is the shape of HSTU-large (Zhai et al. 2024). v5 sweeps
-# SASRec the same way at 50 epochs; CURRICULUM v10 compares both at 100. CURRICULUM v10 also
-# compares train_v7.py --negatives position --temperature 0.05 --l2-norm at 8 and 16 blocks
-# (sweep.sh runs those).
+# SASRec the same way, and CURRICULUM v10 compares the two. CURRICULUM v10 also compares
+# train_v7.py --negatives position --temperature 0.05 --l2-norm at 8 and 16 blocks (sweep.sh
+# runs those).
 #
 # 16 blocks peak at about 18 GiB of GPU memory, so the sweep fits on a 24 GB A10 (CURRICULUM v10).
 #

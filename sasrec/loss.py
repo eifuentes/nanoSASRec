@@ -61,7 +61,7 @@ def sampled_softmax_loss(
         # keep only the positions with a real target before looking anything up.
         # Each position's negatives cost num_negs x embedding_dim floats, and on ML-20M only about
         # half the positions are real, so this roughly halves the loss's memory. The math is the
-        # same, since padded positions are left out of the average anyway. HSTU gets a similar
+        # same, since padding positions are left out of the average anyway. HSTU gets a similar
         # saving from jagged tensors, which store only the real positions.
         # A short history keeps one position whose input is padding and whose target is its first
         # item (under 1% of the terms on ML-20M): the target is real, so it counts.
@@ -93,7 +93,7 @@ def sampled_softmax_loss(
     logits = torch.cat([pos_logits.unsqueeze(-1), neg_logits], dim=-1)  # (..., 1 + num_negs)
     loss = torch.logsumexp(logits, dim=-1) - pos_logits  # (batch_size, seq_len) or (num_real,)
 
-    # average over real targets only: padded positions have no next item (per position, every
+    # average over real targets only: padding positions have no next item (per position, every
     # remaining target is already real)
     mask = pos_seq != 0
     return (loss * mask).sum() / mask.sum()

@@ -1,7 +1,7 @@
 """
 bias.py - relative attention bias for nanoSASRec v7+ (SASRec in v7, HSTU in v8+)
 
-Instead of telling the model which slot an item sits in, a relative bias adds a learned number
+Instead of telling the model which position an item sits in, a relative bias adds a learned number
 to each attention score based on how far apart the query and key items are: in steps
 (position) and in seconds (time). Both use HSTU's layouts (Zhai et al. 2024), and each can be
 turned off with "none" (a dataset without timestamps has no time bias):
@@ -79,6 +79,9 @@ def time_gaps(timestamps: torch.Tensor) -> torch.Tensor:
 
     Unlike positional distances (the same for every user), time gaps are per user,
     so the shape is (batch_size, seq_len, seq_len), not (seq_len, seq_len).
+
+    A padding position's timestamp is a filler 0, so a gap to or from it means nothing. The models
+    never use those gaps, because no item attends to padding.
 
     Args:
         timestamps: (batch_size, seq_len + 1)

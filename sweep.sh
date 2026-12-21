@@ -23,15 +23,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Every run writes to one checkpoint folder per release, so a rerun after a code change can't resume
-# a run from older code (DETAILS.md, Checkpoints). This folder is for 1.0.0, named after its change: v4-v7
-# start their embeddings as HSTU does. checkpoints/v1.0.0 holds the v0.5.0 runs: it was named when that
-# release was planned as 1.0.0.
-CKPT="--checkpoint-dir checkpoints/hstu-embedding-init"
+# a run from older code (DETAILS.md, Checkpoints). This folder is for 1.0.0, named after its last change:
+# attention hides padding. checkpoints/hstu-embedding-init holds three v7 runs from before that change, and
+# checkpoints/v1.0.0 holds the v0.5.0 runs: it was named when that release was planned as 1.0.0.
+CKPT="--checkpoint-dir checkpoints/padding-hidden"
 V5_BASE="python -u train_v4.py --dataset ml-20m --dim 256 --heads 8 --batch-size 128 --num-negatives 256"
 V5="$V5_BASE $CKPT"
 # The 3-epoch runs get their own folder: the run folder ignores --epochs, so they would otherwise share
 # one with the 100-epoch 8-block run
-V5_SHORT="$V5_BASE --blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpoints/hstu-embedding-init/v5-3-epochs"
+V5_SHORT="$V5_BASE --blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpoints/padding-hidden/v5-3-epochs"
 V5_AUTHORS="--attention-block-residual-from normed --attention-block-kv-from input"
 V9_LOSS="--negatives position --temperature 0.05 --l2-norm"
 
@@ -41,7 +41,8 @@ V9_LOSS="--negatives position --temperature 0.05 --l2-norm"
 # 'uv run modal run --detach remote.py --cmd "..."', then run 'bash sweep.sh --new --from 2'.
 # After run 1 the longest runs go first, so they start earliest.
 NEW=(
-    # v5 (train_v5.sh), which wire collapses the authors' block: pre-LN for 3 epochs at 8 blocks
+    # v5 (train_v5.sh), which wire collapses the SASRec authors' block (the block in the code released
+    # with the paper): pre-LN for 3 epochs at 8 blocks
     "$V5_SHORT"
     # 16 blocks: v7 with v9's recipe (CURRICULUM v10), and v5's deepest pair
     "python -u train_v7.py --dataset ml-20m --blocks 16 $V9_LOSS $CKPT"

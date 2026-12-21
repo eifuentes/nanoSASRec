@@ -28,8 +28,8 @@ def init_embeddings(item_table: nn.Embedding, position_table: Optional[nn.Embedd
     row. The model multiplies them by sqrt(d) going in, as v1-v3 and HSTU do, and scores items
     against the unscaled table. Positions: Xavier normal.
 
-    v1-v3 start both tables with Glorot uniform, TensorFlow's default in the SASRec authors' code,
-    whose std depends on the catalog size: 0.024 for the items on ML-1M, 0.0086 on ML-20M. HSTU's
+    v1-v3 start both tables with Glorot uniform, TensorFlow's default in the code released with the
+    SASRec paper. Its std depends on the catalog size: 0.024 for the items on ML-1M, 0.0086 on ML-20M. HSTU's
     std is the same on every dataset. Both are far below PyTorch's default for an embedding table,
     N(0, 1), which trains much more slowly (DETAILS.md, "Why embedding tables start small").
     """

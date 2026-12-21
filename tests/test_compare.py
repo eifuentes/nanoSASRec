@@ -87,8 +87,9 @@ def _forget_weights_version(run_dir):
 
 
 def test_compare_refuses_a_run_saved_under_another_version_of_its_model(tiny_data_dir, tmp_path, monkeypatch, capsys):
-    # A v7 run from before v4-v7 scaled their item embeddings loads into today's model without error and
-    # would be scored wrong. An HSTU run from then is still good: HSTU's layer computes what it did.
+    # A v7 run from before v4-v7 scaled their item embeddings and hid padding in attention loads into
+    # today's model without error and would be scored wrong. An HSTU run from then is still good: HSTU's
+    # layer computes what it did.
     old_v7, _, _ = train("train_v7.py", [], tiny_data_dir, tmp_path / "a", monkeypatch, capsys)
     old_v9, _, _ = train("train_v9.py", [], tiny_data_dir, tmp_path / "b", monkeypatch, capsys)
     new_v8, _, _ = train("train_v8.py", [], tiny_data_dir, tmp_path / "c", monkeypatch, capsys)
@@ -99,5 +100,5 @@ def test_compare_refuses_a_run_saved_under_another_version_of_its_model(tiny_dat
     runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
     assert "HR@10" in capsys.readouterr().out
     monkeypatch.setattr(sys, "argv", argv + [str(old_v7), str(old_v9)])
-    with pytest.raises(ValueError, match="weights version 1, now 2"):
+    with pytest.raises(ValueError, match="weights version 1, now 3"):
         runpy.run_path(str(REPO / "compare.py"), run_name="__main__")

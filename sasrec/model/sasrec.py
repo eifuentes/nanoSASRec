@@ -249,12 +249,13 @@ class SASRec(nn.Module):
         rel_pos_bias, rel_time_bias: v7's relative bias (bias.py), "none" to turn either off
     """
 
-    # Raise this with any change to what the model computes or how it starts. Run names and saved
-    # arguments don't change with the code, so this is what stops a checkpoint from before such a
-    # change being resumed or scored as if it came after it (sasrec/checkpoint.py).
-    # 2: the item embeddings are scaled by sqrt(d) going in, and the embeddings start as HSTU's do.
-    # 3: attention hides padding.
-    weights_version = 3
+    # The release in which this model last changed what it computes or how it starts. Run names and
+    # saved arguments don't change with the code, so this is what stops a checkpoint from before
+    # such a change being resumed or scored as if it came after it (sasrec/checkpoint.py). With the
+    # next such change, set it to the release that change will ship in.
+    # 1.0.0: the item embeddings are scaled by sqrt(d) going in, the embeddings start as HSTU's do,
+    # and attention hides padding.
+    weights_version = "1.0.0"
 
     def __init__(
         self,

@@ -79,7 +79,7 @@ def test_compare_reproduces_each_runs_own_test_metrics(a, b, tiny_data_dir, tmp_
 
 
 def _forget_weights_version(run_dir):
-    """Rewrite a run's checkpoints the way code from before weights versions saved them."""
+    """Rewrite a run's checkpoints the way 0.5.0 and earlier saved them, with no weights version."""
     for path in run_dir.glob("epoch_*.pt"):
         state = torch.load(path, weights_only=False)
         del state["weights_version"]
@@ -100,5 +100,5 @@ def test_compare_refuses_a_run_saved_under_another_version_of_its_model(tiny_dat
     runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
     assert "HR@10" in capsys.readouterr().out
     monkeypatch.setattr(sys, "argv", argv + [str(old_v7), str(old_v9)])
-    with pytest.raises(ValueError, match="weights version 1, now 3"):
+    with pytest.raises(ValueError, match="weights version 0.5.0, and this model's weights last changed in 1.0.0"):
         runpy.run_path(str(REPO / "compare.py"), run_name="__main__")

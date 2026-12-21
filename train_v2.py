@@ -30,6 +30,9 @@ import torch.nn as nn
 from torch.optim import Adam
 
 DATASETS = ("ml-1m", "ml-20m")
+# The version of data.py's output this script reads: the release in which that output last changed
+# (data.py has the same constant and writes it into split.json)
+DATA_VERSION = "1.0.0"
 
 
 def set_seed(seed: int):
@@ -52,6 +55,12 @@ def load_data(
     assert os.path.exists(dataset_split_filepath), f"Run `python data.py --dataset {dataset}` first"
     with open(dataset_split_filepath) as f:
         dataset_split = json.load(f)
+    # a split written by another version of data.py may hold other data under the same names
+    saved_version = dataset_split.get("data_version", "none")
+    assert saved_version == DATA_VERSION, (
+        f"{dataset_split_filepath} was written by another version of data.py (data version {saved_version}, "
+        f"now {DATA_VERSION}): re-run `python data.py --dataset {dataset}`"
+    )
     # v1-v4 always validate and test, so they need data.py's default split
     assert dataset_split.get("split") == "train-valid-test", (
         f"v1-v4 need the train-valid-test split: re-run `python data.py --dataset {dataset}` without --split"

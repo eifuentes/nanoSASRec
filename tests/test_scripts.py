@@ -73,14 +73,36 @@ def test_v1_to_v4_refuse_a_split_without_validation_and_test(script, tiny_data_d
         runpy.run_path(str(REPO / script), run_name="__main__")
 
 
-def test_a_split_file_from_before_the_split_option_asks_for_a_rerun(tiny_data_dir, monkeypatch):
+@pytest.mark.parametrize("script", ["train_v1.py", "train_v2.py", "train_v3.py", "train_v4.py", "train_v6.py"])
+@pytest.mark.parametrize("saved", ["0.9.0", None])  # None: a split from 0.5.0 or earlier, which recorded no version
+def test_a_split_from_another_version_of_data_py_asks_for_a_rerun(script, saved, tiny_data_dir, monkeypatch):
+    # an older data.py may have written other data under the same names, and it would load without error
     path = tiny_data_dir / "ml-1m" / "split.json"
     old = json.loads(path.read_text())
-    del old["split"]
+    del old["data_version"]
+    if saved:
+        old["data_version"] = saved
     path.write_text(json.dumps(old))
-    monkeypatch.setattr(sys, "argv", ["train_v6.py", "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)])
-    with pytest.raises(AssertionError, match="re-run `python data.py"):
-        runpy.run_path(str(REPO / "train_v6.py"), run_name="__main__")
+    monkeypatch.setattr(sys, "argv", [script, "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)])
+    with pytest.raises(AssertionError, match=rf"data version {saved or 'none'}, now .*re-run `python data.py"):
+        runpy.run_path(str(REPO / script), run_name="__main__")
+
+
+def test_every_copy_of_a_version_agrees_and_names_a_release():
+    # The single-file scripts keep their own copy of each version, so a change has to reach every copy
+    def versions(name, *paths):
+        return {re.search(rf'^ *{name} = "(.+)"', (REPO / p).read_text(), re.MULTILINE).group(1) for p in paths}
+
+    data = versions("DATA_VERSION", "data.py", "sasrec/dataset.py", *(f"train_v{v}.py" for v in (1, 2, 3, 4)))
+    sasrec = versions("WEIGHTS_VERSION", "train_v4.py") | versions("weights_version", "sasrec/model/sasrec.py")
+    hstu = versions("weights_version", "sasrec/model/hstu.py")
+    unversioned = versions("UNVERSIONED", "sasrec/checkpoint.py")
+    # pyproject.toml and CITATION.cff both state the package's version
+    package = versions("version", "pyproject.toml") | {
+        re.search(r'^version: "(.+)"', (REPO / "CITATION.cff").read_text(), re.MULTILINE).group(1)
+    }
+    for copies in (data, sasrec, hstu, unversioned, package):
+        assert len(copies) == 1 and re.fullmatch(r"\d+\.\d+\.\d+", copies.pop())
 
 
 @pytest.mark.parametrize("module", ["sasrec", "train_v4"])  # v4 and v5 use train_v4.py's own copy

@@ -45,6 +45,9 @@ from torch.optim import Adam
 
 # Possible datasets for training
 DATASETS = ("ml-1m", "ml-20m")
+# The version of data.py's output this script reads: the release in which that output last changed
+# (data.py has the same constant and writes it into split.json)
+DATA_VERSION = "1.0.0"
 
 
 def set_seed(seed: int):
@@ -92,6 +95,12 @@ def load_data(
     assert os.path.exists(dataset_split_filepath), f"Run `python data.py --dataset {dataset}` first"
     with open(dataset_split_filepath) as f:
         dataset_split = json.load(f)
+    # a split written by another version of data.py may hold other data under the same names
+    saved_version = dataset_split.get("data_version", "none")
+    assert saved_version == DATA_VERSION, (
+        f"{dataset_split_filepath} was written by another version of data.py (data version {saved_version}, "
+        f"now {DATA_VERSION}): re-run `python data.py --dataset {dataset}`"
+    )
     # v1-v4 always validate and test, so they need data.py's default split
     assert dataset_split.get("split") == "train-valid-test", (
         f"v1-v4 need the train-valid-test split: re-run `python data.py --dataset {dataset}` without --split"
@@ -415,12 +424,13 @@ class AttentionBlock(nn.Module):
         return (normed if self.is_residual_from_normed else x) + y
 
 
-# Raise this with any change to what the model computes or how it starts. Run names and saved
-# arguments don't change with the code, so this is what stops a checkpoint from before such a
-# change being resumed as if it came after it (resume_checkpoint).
-# 2: the item embeddings are scaled by sqrt(d) going in, and the embeddings start as HSTU's do.
-# 3: attention hides padding.
-WEIGHTS_VERSION = 3
+# The release in which the model last changed what it computes or how it starts. Run names and
+# saved arguments don't change with the code, so this is what stops a checkpoint from before such
+# a change being resumed as if it came after it (resume_checkpoint). With the next such change,
+# set it to the release that change will ship in.
+# 1.0.0: the item embeddings are scaled by sqrt(d) going in, the embeddings start as HSTU's do,
+# and attention hides padding.
+WEIGHTS_VERSION = "1.0.0"
 
 
 class SASRec(nn.Module):
@@ -750,6 +760,7 @@ def save_checkpoint(directory: str, epoch: int, model: nn.Module, optimizer: tor
         "epoch": epoch,
         "model": model.state_dict(),
         "weights_version": WEIGHTS_VERSION,  # resume_checkpoint() checks it
+        "git_sha": get_git_sha(),  # the commit that saved this file. Nothing checks it: it is here to be read
         "optimizer": optimizer.state_dict(),
         "rng": {
             "python": random.getstate(),
@@ -804,12 +815,12 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
                 "default changed or the code is newer than the checkpoint. Delete its run directory or "
                 "pass a new --checkpoint-dir to start fresh."
             )
-        # a checkpoint from before versions were saved counts as version 1
-        saved_version = state.get("weights_version", 1)
+        # a checkpoint with no version was saved by 0.5.0 or earlier, before checkpoints recorded one
+        saved_version = state.get("weights_version", "0.5.0")
         if saved_version != WEIGHTS_VERSION:
             raise ValueError(
-                f"{path} was saved under another version of this model's code (weights version {saved_version}, "
-                f"now {WEIGHTS_VERSION}), so its weights compute something else here. Delete its run directory or "
+                f"{path} was saved under weights version {saved_version}, and this model's weights last changed "
+                f"in {WEIGHTS_VERSION}, so its weights compute something else here. Delete its run directory or "
                 "pass a new --checkpoint-dir to start fresh, or check out the code that trained it."
             )
         model.load_state_dict(state["model"])

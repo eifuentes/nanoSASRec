@@ -5,7 +5,7 @@ import random
 
 import pytest
 
-from data import split_sequence
+from data import DATA_VERSION, split_sequence
 
 
 def write_split(root, num_items, split="train-valid-test"):
@@ -21,7 +21,11 @@ def write_split(root, num_items, split="train-valid-test"):
             dataset[key][str(user)] = item_part
             dataset[f"{key}_timestamps"][str(user)] = stamp_part
     dataset.update(
-        split=split, num_users=16, num_items=num_items, item_id_map={str(i): str(i) for i in range(1, num_items + 1)}
+        data_version=DATA_VERSION,
+        split=split,
+        num_users=16,
+        num_items=num_items,
+        item_id_map={str(i): str(i) for i in range(1, num_items + 1)},
     )
     (root / "ml-1m").mkdir(parents=True)
     (root / "ml-1m" / "split.json").write_text(json.dumps(dataset))

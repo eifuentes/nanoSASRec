@@ -103,13 +103,21 @@ def test_resume_ignores_checkpoints_past_the_requested_epochs(tmp_path):
 def test_resume_refuses_a_checkpoint_saved_under_another_version_of_the_model(tmp_path):
     # A code change can make the same weights compute something else without changing any argument,
     # so the run keeps its name. The model's weights_version is what tells its checkpoints apart.
-    model = torch.nn.Linear(2, 2)  # no weights_version of its own: counts as version 1
+    model = torch.nn.Linear(2, 2)  # no weights_version of its own: counts as 0.5.0 (checkpoint.UNVERSIONED)
     optimizer = torch.optim.Adam(model.parameters())
     checkpoint.save(str(tmp_path), 1, model, optimizer, _parser().parse_args([]))
     assert checkpoint.resume(str(tmp_path), model, optimizer) == 1
-    model.weights_version = 2  # the model's code changed after the checkpoint was saved
-    with pytest.raises(ValueError, match="weights version 1, now 2"):
+    model.weights_version = "1.0.0"  # the model's code changed after the checkpoint was saved
+    with pytest.raises(ValueError, match="weights version 0.5.0, and this model's weights last changed in 1.0.0"):
         checkpoint.resume(str(tmp_path), model, optimizer)
+
+
+def test_a_checkpoint_records_the_commit_that_saved_it(tmp_path, monkeypatch):
+    # nothing checks it: it answers "which code trained this?" when the log is gone
+    monkeypatch.setenv("NANOSASREC_GIT_SHA", "abc1234")
+    model = torch.nn.Linear(2, 2)
+    checkpoint.save(str(tmp_path), 1, model, torch.optim.Adam(model.parameters()), _parser().parse_args([]))
+    assert torch.load(tmp_path / "epoch_0001.pt", weights_only=False)["git_sha"] == "abc1234"
 
 
 def _train(script, data_dir, checkpoint_dir, epochs, eval_every, monkeypatch, extra=()):
@@ -154,7 +162,7 @@ def test_a_shorter_rerun_reports_its_own_epoch(script, tiny_data_dir, tmp_path, 
 
 
 def _forget_weights_version(checkpoint_dir):
-    """Rewrite a run's checkpoints the way code from before weights versions saved them."""
+    """Rewrite a run's checkpoints the way 0.5.0 and earlier saved them, with no weights version."""
     for path in Path(checkpoint_dir).glob("*/epoch_*.pt"):
         state = torch.load(path, weights_only=False)
         del state["weights_version"]
@@ -168,7 +176,7 @@ def test_v4_to_v7_refuse_a_checkpoint_from_before_their_input_scale(script, tiny
     # weights under a model that computes something else with them.
     _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
     _forget_weights_version(tmp_path / "ckpt")
-    with pytest.raises(ValueError, match="weights version 1, now 3"):
+    with pytest.raises(ValueError, match="weights version 0.5.0, and this model's weights last changed in 1.0.0"):
         _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
 
 

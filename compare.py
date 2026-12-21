@@ -22,8 +22,8 @@ The method, for runs A and B (v6+ scripts) on the same data:
        the two "tie".
 
 A checkpoint stores weights, not the code that reads them. When a change makes the same weights
-compute something else, the model's weights_version goes up, and a run saved before the change
-is refused here: compare it with the code that trained it (DETAILS.md, Checkpoints).
+compute something else, the model's weights_version moves to the release with that change, and a
+run saved before it is refused here: compare it with the code that trained it (DETAILS.md, Checkpoints).
 
 Use validation for design decisions (which flags to keep) and test only to describe the gaps a
 table reports, never to pick anything.

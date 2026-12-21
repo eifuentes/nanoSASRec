@@ -23,15 +23,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Every run writes to one checkpoint folder per release, so a rerun after a code change can't resume
-# a run from older code (DETAILS.md, Checkpoints). This folder is for 1.0.0, named after its last change:
-# attention hides padding. checkpoints/hstu-embedding-init holds three v7 runs from before that change, and
-# checkpoints/v1.0.0 holds the v0.5.0 runs: it was named when that release was planned as 1.0.0.
-CKPT="--checkpoint-dir checkpoints/padding-hidden"
+# a run from older code (DETAILS.md, Checkpoints). checkpoints/0.5.0 holds the 0.5.0 runs.
+CKPT="--checkpoint-dir checkpoints/1.0.0"
 V5_BASE="python -u train_v4.py --dataset ml-20m --dim 256 --heads 8 --batch-size 128 --num-negatives 256"
 V5="$V5_BASE $CKPT"
 # The 3-epoch runs get their own folder: the run folder ignores --epochs, so they would otherwise share
 # one with the 100-epoch 8-block run
-V5_SHORT="$V5_BASE --blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpoints/padding-hidden/v5-3-epochs"
+V5_SHORT="$V5_BASE --blocks 8 --epochs 3 --eval-every 3 --checkpoint-dir checkpoints/1.0.0/v5-3-epochs"
 V5_AUTHORS="--attention-block-residual-from normed --attention-block-kv-from input"
 V9_LOSS="--negatives position --temperature 0.05 --l2-norm"
 
@@ -76,7 +74,7 @@ NEW=(
 
 # Carried over from v0.5.0, seed 42 unless noted. v8-v10 run HSTU's layer, which starts and trains
 # exactly as it did in v0.5.0, so these weren't rerun for 1.0.0: their results come from the v0.5.0
-# runs, whose checkpoints are in checkpoints/v1.0.0. Launched from here, they train again from scratch.
+# runs, whose checkpoints are in checkpoints/0.5.0. Launched from here, they train again from scratch.
 CARRIED=(
     # v10: HSTU at 16 and 4 blocks
     "python -u train_v9.py --dataset ml-20m --blocks 16 $CKPT"

@@ -16,7 +16,10 @@ resumed run produce the same weights as one that was never interrupted.
 
 A run's name doesn't change when the code does, so two checks stop a run from continuing a
 checkpoint that older code wrote under the same name: the saved arguments must match the current
-ones, and the model must be at the weights_version the checkpoint was saved under.
+ones, and the model must be at the weights_version the checkpoint was saved under. A
+weights_version is the name of a release, e.g. "1.0.0": the one in which that model's weights
+last changed meaning. It moves only when they do, so a release that leaves a model alone leaves
+its checkpoints good.
 """
 
 import glob
@@ -29,6 +32,12 @@ from typing import Optional
 
 import numpy as np
 import torch
+
+from sasrec import get_git_sha
+
+# The weights version of a checkpoint that records none: 0.5.0 was the last release whose
+# checkpoints didn't. HSTU's weights haven't changed since, so its 0.5.0 runs still load.
+UNVERSIONED = "0.5.0"
 
 # Arguments that don't change the weights a run produces, so they are left out of
 # the run name. Leaving out --epochs means a finished run can be extended by
@@ -95,7 +104,8 @@ def save(directory: str, epoch: int, model: torch.nn.Module, optimizer: torch.op
     state = {
         "epoch": epoch,
         "model": model.state_dict(),
-        "weights_version": getattr(model, "weights_version", 1),  # checked by resume() and compare.py
+        "weights_version": getattr(model, "weights_version", UNVERSIONED),  # checked by resume() and compare.py
+        "git_sha": get_git_sha(),  # the commit that saved this file. Nothing checks it: it is here to be read
         "optimizer": optimizer.state_dict(),
         "rng": _rng_state(),
         "args": vars(args),  # resume() checks these against the current arguments
@@ -150,17 +160,18 @@ def _epoch_of(path: str) -> int:
 def check_weights_version(path: str, state: dict, model: torch.nn.Module):
     """Raise if the checkpoint `state`, read from `path`, was saved under another version of the model's code.
 
-    A model class raises its weights_version when a code change makes saved weights compute
-    something else, or start from another init (sasrec/model/sasrec.py). Neither the run name nor
-    the saved arguments change with the code, so without this check such a checkpoint would be
-    resumed, or scored by compare.py, without error. A checkpoint from before versions were saved
-    counts as version 1.
+    A model's weights_version names the release in which a code change last made saved weights
+    compute something else, or start from another init (sasrec/model/sasrec.py). Neither the run
+    name nor the saved arguments change with the code, so without this check a checkpoint from
+    before that release would be resumed, or scored by compare.py, without error. A checkpoint
+    with no version counts as UNVERSIONED.
     """
-    saved, current = state.get("weights_version", 1), getattr(model, "weights_version", 1)
+    saved = state.get("weights_version", UNVERSIONED)
+    current = getattr(model, "weights_version", UNVERSIONED)
     if saved != current:
         raise ValueError(
-            f"{path} was saved under another version of this model's code (weights version {saved}, now "
-            f"{current}), so its weights compute something else here. Delete its run directory or pass a new "
+            f"{path} was saved under weights version {saved}, and this model's weights last changed in "
+            f"{current}, so its weights compute something else here. Delete its run directory or pass a new "
             "--checkpoint-dir to start fresh, or check out the code that trained it."
         )
 

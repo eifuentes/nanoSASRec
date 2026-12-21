@@ -18,6 +18,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import torch
 
+# The version of data.py's output this code reads: the release in which that output last changed
+# (data.py has the same constant and writes it into split.json)
+DATA_VERSION = "1.0.0"
+
 
 def load_data(
     data_dir: str, dataset: str
@@ -51,7 +55,12 @@ def load_data(
     assert os.path.exists(dataset_split_filepath), f"Run `python data.py --dataset {dataset}` first"
     with open(dataset_split_filepath) as f:
         dataset_split = json.load(f)
-    assert "split" in dataset_split, f"Old split file: re-run `python data.py --dataset {dataset}`"
+    # a split written by another version of data.py may hold other data under the same names
+    saved_version = dataset_split.get("data_version", "none")
+    assert saved_version == DATA_VERSION, (
+        f"{dataset_split_filepath} was written by another version of data.py (data version {saved_version}, "
+        f"now {DATA_VERSION}): re-run `python data.py --dataset {dataset}`"
+    )
 
     user_train = {int(k): v for k, v in dataset_split["user_train"].items()}
     user_train_ts = {int(k): v for k, v in dataset_split.get("user_train_timestamps", {}).items()}

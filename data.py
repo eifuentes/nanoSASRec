@@ -38,6 +38,14 @@ from itertools import chain
 from typing import Dict, List, NamedTuple, Tuple
 from urllib.request import urlretrieve
 
+# The release in which this script's output last changed. It is written into split.json, and the
+# training scripts refuse a split that records another version, so a split written by older
+# preprocessing isn't trained on as if it were today's. With the next change to what this script
+# writes, set it to the release that change will ship in, here and in each loader (train_v1.py to
+# train_v4.py and sasrec/dataset.py have their own copy).
+# 1.0.0: split.json records this version.
+DATA_VERSION = "1.0.0"
+
 # ---------------------------------------------------------------------------
 # Download helpers
 # ---------------------------------------------------------------------------
@@ -287,6 +295,7 @@ def write_split(dataset: DatasetSplit, out_dir: str):
     reverse_item_map = {str(v): k for k, v in dataset.item_map.items()}
 
     split = {
+        "data_version": DATA_VERSION,  # checked by every load_data()
         "split": dataset.split,
         "user_train": {str(k): v for k, v in dataset.user_train.items()},
         "user_valid": {str(k): v for k, v in dataset.user_valid.items()},
@@ -308,6 +317,7 @@ def write_split(dataset: DatasetSplit, out_dir: str):
 def write_metadata(name: str, dataset: DatasetSplit, num_interactions: int, kcore: bool, out_dir: str):
     """Record which source file and protocol produced split.json, so a split on disk explains itself."""
     metadata = {
+        "data_version": DATA_VERSION,
         "dataset": name,
         "source": {"url": URLS.get(name), "md5": MD5.get(name)},
         "kcore": 5 if kcore else None,

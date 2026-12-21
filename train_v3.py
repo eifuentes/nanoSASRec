@@ -8,7 +8,9 @@ Run using the command: `uv run python train_v3.py --epochs 200 --eval-every 20`
 Be sure to specify the device you want to run on using the --device argument.
 
 References:
-    - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
+    - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture. The authors also released code with
+      the paper. Where the paper leaves something out (the starting weights, padding in attention), this
+      script follows that code. The comments call it "the SASRec authors' code".
     - Glorot & Bengio, AISTATS 2010 (PMLR 9:249-256) - Glorot uniform init, which the SASRec authors' code starts from
     - Petrov & Macdonald, RecSys 2023 Best Full Paper (arxiv: 2308.07192) - gBCE loss
     - Petrov & Macdonald, ACM TORS 2025 (doi: 10.1145/3699521) - journal version, adds a calibration analysis
@@ -180,8 +182,8 @@ class SelfAttention(nn.Module):
     takes that weighted mix of their values. Each head works in its own head_dim slice of
     embedding_dim, which must divide by num_heads.
 
-    Only later positions are masked. Padding slots before a short history stay visible as keys:
-    they hold a position embedding and no item. The SASRec authors' code zeroes them instead.
+    The mask says what each position may not attend to: later positions, and padding.
+    SASRec.forward builds it and explains why.
     """
 
     def __init__(self, embedding_dim: int, num_heads: int = 1):
@@ -200,11 +202,13 @@ class SelfAttention(nn.Module):
         self.value_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.out_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Scaled Dot-Product Self-Attention.
 
         Args:
             x (torch.Tensor): input tensor of size(batch_size, seq_len, embedding_dim)
+            mask (torch.Tensor): boolean tensor of size(batch_size, 1, seq_len, seq_len), True where a
+                position (row) may not attend to another (column). Built in SASRec.forward.
 
         Returns:
             torch.Tensor: attended input tensor of size(batch_size, seq_len, embedding_dim)
@@ -244,12 +248,9 @@ class SelfAttention(nn.Module):
         # NOTE: sqrt is used to keep values not too extreme for softmax, preventing saturation
         attn_scores = torch.matmul(query, key) / math.sqrt(head_dim)  # (batch_size, num_heads, seq_len, seq_len)
 
-        # create and apply boolean mask to protect causality
-        # aka each position not having scores associated with positions to the right of it
-        # NOTE: do not need to add other 2 dimensions to ones creation due to broadcasting in masked_fill
-        # v4 moves this causal mask to a registered buffer.
-        mask = torch.triu(torch.ones((seq_len, seq_len), device=x.device), diagonal=1).bool()
-        # negative infinity on the tensor entries marked as true means softmax later will turn these into virtually 0
+        # apply the boolean mask: later positions and padding are hidden (SASRec.forward builds it)
+        # NOTE: its dimension of size 1 broadcasts over the heads in masked_fill
+        # negative infinity on the tensor entries marked as true means softmax later will turn these into exactly 0
         attn_scores = attn_scores.masked_fill(mask, float("-inf"))
 
         # softmax converts raw attention scores to be a normalized probability distribution over all positions
@@ -295,10 +296,10 @@ class AttentionBlock(nn.Module):
         )
         self.dropout_ffn = nn.Dropout(p=dropout_rate)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """x: (batch_size, seq_len, embedding_dim) -> the same shape."""
+    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        """x: (batch_size, seq_len, embedding_dim) -> the same shape. mask as in SelfAttention."""
         y = self.norm_attn(x)
-        y = self.attn(y)
+        y = self.attn(y, mask=mask)
         y = self.dropout_attn(y)
         x = x + y  # residual connection: add original input back so gradients can flow through unchanged
         # forward feed forward network
@@ -349,8 +350,13 @@ class SASRec(nn.Module):
         self.apply(init_weights)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0 -> (batch_size, seq_len, embedding_dim)."""
+        """x: (batch_size, seq_len) item IDs, oldest first -> (batch_size, seq_len, embedding_dim).
+
+        A user with fewer than seq_len items has item 0 in front as padding, e.g. [0, 0, 41, 7].
+        """
         batch_size, seq_len = x.size()
+        # True at the padding positions: the ones that hold item 0 instead of an item
+        is_padding = x == 0  # (batch_size, seq_len)
         # convert item IDs to dense vectors
         item_embeddings = self.item_embedding_table(x)  # (batch_size, seq_len, embedding_dim)
         # scale them by sqrt(embedding_dim), as the SASRec authors' code does (after Vaswani et al. 2017).
@@ -364,10 +370,47 @@ class SASRec(nn.Module):
         embeddings = item_embeddings + position_embeddings  # automatic broadcast
         # apply dropout
         embeddings = self.dropout_embedding(embeddings)
+
+        # Build the attention mask: what each position is not allowed to attend to.
+        #
+        # 1. Later positions. Position i is trained to predict item i + 1, so it must not see it.
+        #    This is the causal mask, the same triangle for every user.
+        #
+        # 2. Padding. A batch is a rectangle, but users have different numbers of items, so a short
+        #    history is filled up in front with item 0. A padding position is not something the user
+        #    did. Its item embedding is zero, but it still has a position embedding, so the items
+        #    after it would attend to it like any other position. Hiding it means a user's output
+        #    is computed from their items and nothing else. This part differs from user to user.
+        #
+        # Every position still attends to itself. Without that, a padding position would have
+        # nothing left to attend to, and a softmax over nothing is 0 / 0 = NaN.
+        #
+        # For the history [0, 0, a, b]: each row is one position, and each column is a position it
+        # can attend to (.) or can't (x).
+        #
+        #              0    0    a    b
+        #         0    .    x    x    x     padding: itself only
+        #         0    x    .    x    x     padding: itself only
+        #         a    x    x    .    x     the first item: itself only
+        #         b    x    x    .    .     a and itself
+        #
+        # True = hidden. Start with the causal triangle: True above the diagonal, where the column
+        # comes after the row. v4 moves this triangle to a registered buffer.
+        hidden = torch.triu(torch.ones((seq_len, seq_len), device=x.device), diagonal=1).bool()
+        # Then hide every padding column. unsqueeze(1) lines is_padding up with the columns, so it
+        # applies to every row.
+        hidden = hidden | is_padding.unsqueeze(1)  # (batch_size, seq_len, seq_len)
+        # torch.eye is True on the diagonal, where a position meets itself, and False elsewhere.
+        # ~ flips that: False on the diagonal, True elsewhere. So "& ~eye" sets the diagonal to
+        # False (not hidden) and leaves every other entry as it was.
+        hidden = hidden & ~torch.eye(seq_len, dtype=torch.bool, device=x.device)
+        # every attention head uses the same mask: add a dimension of size 1 for the heads
+        hidden = hidden.unsqueeze(1)  # (batch_size, 1, seq_len, seq_len)
+
         # process through entire module list of attention blocks
         x = embeddings
         for attn_block in self.attn_blocks:
-            x = attn_block(x)  # (batch_size, seq_len, embedding_dim)
+            x = attn_block(x, mask=hidden)  # (batch_size, seq_len, embedding_dim)
         # final layer normalization since attention ends in residual add
         return self.final_norm(x)  # (batch_size, seq_len, embedding_dim)
 

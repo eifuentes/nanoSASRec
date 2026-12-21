@@ -72,7 +72,7 @@ def test_per_position_loss_skips_padding_without_changing_loss_or_gradients():
 
     assert torch.allclose(loss, expected)
     assert torch.allclose(grads[0], expected_grads[0], atol=1e-6)
-    assert torch.equal(grads[0][0, :2], torch.zeros(2, 8))  # padded positions get no gradient
+    assert torch.equal(grads[0][0, :2], torch.zeros(2, 8))  # padding positions get no gradient
     # the padding row (0) gets no gradient from the loss itself; compare the real item rows
     assert torch.allclose(grads[1][1:], expected_grads[1][1:], atol=1e-6)
 

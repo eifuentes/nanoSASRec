@@ -163,11 +163,12 @@ def _forget_weights_version(checkpoint_dir):
 
 @pytest.mark.parametrize("script", ["train_v4.py", "train_v6.py", "train_v7.py"])
 def test_v4_to_v7_refuse_a_checkpoint_from_before_their_input_scale(script, tiny_data_dir, tmp_path, monkeypatch):
-    # v4-v7 used to read the item embeddings unscaled. A run from then has the name it would have now,
-    # so without the version check a rerun would resume its weights under a model that scales them.
+    # v4-v7 used to read the item embeddings unscaled, and their attention used to read padding. A run
+    # from then has the name it would have now, so without the version check a rerun would resume its
+    # weights under a model that computes something else with them.
     _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
     _forget_weights_version(tmp_path / "ckpt")
-    with pytest.raises(ValueError, match="weights version 1, now 2"):
+    with pytest.raises(ValueError, match="weights version 1, now 3"):
         _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
 
 

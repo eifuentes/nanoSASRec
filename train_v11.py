@@ -235,7 +235,7 @@ def main():
 
             # Masking: not every [i][j] entry is a valid training signal.
             #
-            # For a 5-position sequence with pos_seq = [0, A, B, C, D] (rows are pos_seq slots, from 0):
+            # For a 5-position sequence with pos_seq = [0, A, B, C, D] (rows are pos_seq positions, from 0):
             #
             #   target j ->   0    A    B    C    D
             #   position 0  [ .    .    .    .    .  ]   (0 = padding, all masked)

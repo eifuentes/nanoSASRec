@@ -149,6 +149,6 @@ def test_evaluate_passes_the_ranked_items_time_as_now_ts():
     kwargs = dict(num_items=6, max_len=5, device=torch.device("cpu"), topk=3)
     with torch.no_grad():
         evaluate(model, **split, **times, **kwargs, mode="valid")
-        assert model.seen.tolist() == [[0, 0, 10, 20, 30]]  # 4 input slots, then the validation item's time
+        assert model.seen.tolist() == [[0, 0, 10, 20, 30]]  # 4 input positions, then the validation item's time
         evaluate(model, **split, **times, **kwargs, mode="test")
         assert model.seen.tolist() == [[0, 10, 20, 30, 40]]  # then the test item's time

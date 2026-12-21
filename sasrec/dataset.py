@@ -198,7 +198,9 @@ def sample_batch(
         target_neg_seq_batch[i, :] = user_negs
 
         # 7. Build the parallel timestamp sequence with the same padding/truncation. It is not
-        # shifted: all max_len timestamps are kept, the inputs' and the last target's
+        # shifted: all max_len timestamps are kept, the inputs' and the last target's. Padding gets
+        # a filler 0 to keep the batch a rectangle. No item attends to padding, so the model never
+        # reads it.
         if timestamp_batch is not None:
             user_ts = timestamps[user_id]
             ts_len = len(user_ts)

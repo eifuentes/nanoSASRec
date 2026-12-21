@@ -9,7 +9,8 @@ where v1-v3's depends on the catalog size), reversed positional embeddings, regi
 mask buffer, configurable feed-forward network, attention dropout.
 Also new in v4: full-catalog evaluation, resumable checkpoints, and two flags that rewire
 each attention block (--attention-block-residual-from, --attention-block-kv-from) to
-compare pre-LN with the SASRec authors' released code (CURRICULUM v4 and v5).
+compare pre-LN with the code the SASRec authors released with their paper (CURRICULUM v4 and v5;
+the comments call it "the SASRec authors' code").
 Loss function unchanged from v2 (Sampled Softmax), reintroduced.
 
 Run using the command: `uv run python train_v4.py --epochs 200 --eval-every 20`
@@ -223,8 +224,8 @@ def init_embeddings(item_table: nn.Embedding, position_table: nn.Embedding):
     row. The model multiplies them by sqrt(d) going in, as v1-v3 and HSTU do, and scores items
     against the unscaled table. Positions: Xavier normal.
 
-    v1-v3 start both tables with Glorot uniform, TensorFlow's default in the SASRec authors' code,
-    whose std depends on the catalog size: 0.024 for the items on ML-1M, 0.0086 on ML-20M. HSTU's
+    v1-v3 start both tables with Glorot uniform, TensorFlow's default in the code released with the
+    SASRec paper. Its std depends on the catalog size: 0.024 for the items on ML-1M, 0.0086 on ML-20M. HSTU's
     std is the same on every dataset. Both are far below PyTorch's default for an embedding table,
     N(0, 1), which trains much more slowly (DETAILS.md, "Why embedding tables start small").
     """
@@ -242,8 +243,8 @@ class SelfAttention(nn.Module):
     embedding_dim, which must divide by num_heads. Dropout on the attention weights
     (new in v4) regularizes which positions each position attends to.
 
-    Only later positions are masked. Padding slots before a short history stay visible as keys:
-    they hold a position embedding and no item. The SASRec authors' code zeroes them instead.
+    The mask says what each position may not attend to: later positions, and padding.
+    SASRec.forward builds it and explains why.
     """
 
     def __init__(self, embedding_dim: int, dropout_rate: float, num_heads: int = 1):
@@ -271,8 +272,8 @@ class SelfAttention(nn.Module):
 
         Args:
             x (torch.Tensor): input for the queries, of size(batch_size, seq_len, embedding_dim)
-            mask (torch.Tensor): mask to preserve causal nature of attention scores, of size(seq_len, seq_len)
-                or larger (it is sliced to seq_len)
+            mask (torch.Tensor): boolean tensor of size(batch_size, 1, seq_len, seq_len), True where a
+                position (row) may not attend to another (column). Built in SASRec.forward.
             key_value_input (torch.Tensor, optional): input for the keys and values, of
                 size(batch_size, seq_len, embedding_dim). Defaults to x, so queries, keys and values
                 all read the same tensor. AttentionBlock passes a different tensor only for
@@ -319,11 +320,10 @@ class SelfAttention(nn.Module):
         # NOTE: sqrt is used to keep values not too extreme for softmax, preventing saturation
         attn_scores = torch.matmul(query, key) / math.sqrt(head_dim)  # (batch_size, num_heads, seq_len, seq_len)
 
-        # apply boolean mask to protect causality
-        # aka each position not having scores associated with positions to the right of it
-        causal_mask = mask[:seq_len, :seq_len]
-        # negative infinity on the tensor entries marked as true means softmax later will turn these into virtually 0
-        attn_scores = attn_scores.masked_fill(causal_mask, float("-inf"))
+        # apply the boolean mask: later positions and padding are hidden (SASRec.forward builds it)
+        # NOTE: its dimension of size 1 broadcasts over the heads in masked_fill
+        # negative infinity on the tensor entries marked as true means softmax later will turn these into exactly 0
+        attn_scores = attn_scores.masked_fill(mask, float("-inf"))
 
         # softmax converts raw attention scores to be a normalized probability distribution over all positions
         # it normalizes across the "key" dimension so each "query" position's attention weight sums to 1
@@ -397,7 +397,7 @@ class AttentionBlock(nn.Module):
         self.dropout_ffn = nn.Dropout(p=dropout_rate)
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        """x: (batch_size, seq_len, embedding_dim) -> the same shape."""
+        """x: (batch_size, seq_len, embedding_dim) -> the same shape. mask as in SelfAttention."""
         # the queries always read LayerNorm(x); the keys and values may read x (--attention-block-kv-from)
         normed = self.norm_attn(x)
         y = self.attn(normed, mask=mask, key_value_input=x if self.is_kv_from_input else None)
@@ -419,7 +419,8 @@ class AttentionBlock(nn.Module):
 # arguments don't change with the code, so this is what stops a checkpoint from before such a
 # change being resumed as if it came after it (resume_checkpoint).
 # 2: the item embeddings are scaled by sqrt(d) going in, and the embeddings start as HSTU's do.
-WEIGHTS_VERSION = 2
+# 3: attention hides padding.
+WEIGHTS_VERSION = 3
 
 
 class SASRec(nn.Module):
@@ -473,15 +474,20 @@ class SASRec(nn.Module):
         # Glorot for the linear layers, then HSTU's init for the embeddings
         self.apply(init_weights)
         init_embeddings(self.item_embedding_table, self.position_embedding_table)
-        # create boolean mask to protect causality in forward pass
-        # aka each position not having scores associated with positions to the right of it
-        # NOTE: do not need to add other 2 dimensions to `ones` creation due to broadcasting in masked_fill later
+        # the causal triangle: True above the diagonal, where the column comes after the row, so no
+        # position attends to a later one. It is the same for every batch, so it is built once here
+        # and kept as a buffer. forward adds the padding to it.
         mask = torch.triu(torch.ones((max_seq_len - 1, max_seq_len - 1)), diagonal=1).bool()
         self.register_buffer("causal_mask", mask)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """x: (batch_size, seq_len) item IDs, oldest first, left-padded with 0 -> (batch_size, seq_len, embedding_dim)."""
+        """x: (batch_size, seq_len) item IDs, oldest first -> (batch_size, seq_len, embedding_dim).
+
+        A user with fewer than seq_len items has item 0 in front as padding, e.g. [0, 0, 41, 7].
+        """
         batch_size, seq_len = x.size()
+        # True at the padding positions: the ones that hold item 0 instead of an item
+        is_padding = x == 0  # (batch_size, seq_len)
         # convert item IDs to dense vectors and scale them by sqrt(d), as v1-v3 and HSTU do (after
         # Vaswani et al. 2017). The item table starts at std 0.018 (init_embeddings), so the items
         # go in at 0.12 per feature at d = 50 and 0.28 at d = 256, against 0.09 and 0.066 for the
@@ -493,7 +499,7 @@ class SASRec(nn.Module):
         # predicts. Huang (2025, arxiv: 2504.09596) argues positions should count back from the
         # item being predicted; reversing the window does that for the last position. Here every
         # sequence is left-padded to the same length, so forward indexing already gives the
-        # prediction a fixed slot (the last), and the two schemes are the same table with its rows
+        # prediction a fixed position (the last), and the two schemes are the same table with its rows
         # relabeled. Reversal matters when sequence lengths vary, e.g. with right padding or
         # unpadded batches.
         positions = torch.arange(seq_len - 1, -1, -1, device=x.device)
@@ -502,9 +508,43 @@ class SASRec(nn.Module):
         x = item_embeddings + position_embeddings  # automatic broadcast
         # apply dropout
         x = self.dropout_embedding(x)
+
+        # Build the attention mask: what each position is not allowed to attend to.
+        #
+        # 1. Later positions. Position i is trained to predict item i + 1, so it must not see it.
+        #    This is the causal mask, the same triangle for every user.
+        #
+        # 2. Padding. A batch is a rectangle, but users have different numbers of items, so a short
+        #    history is filled up in front with item 0. A padding position is not something the user
+        #    did. Its item embedding is zero, but it still has a position embedding, so the items
+        #    after it would attend to it like any other position. Hiding it means a user's output
+        #    is computed from their items and nothing else. This part differs from user to user.
+        #
+        # Every position still attends to itself. Without that, a padding position would have
+        # nothing left to attend to, and a softmax over nothing is 0 / 0 = NaN.
+        #
+        # For the history [0, 0, a, b]: each row is one position, and each column is a position it
+        # can attend to (.) or can't (x).
+        #
+        #              0    0    a    b
+        #         0    .    x    x    x     padding: itself only
+        #         0    x    .    x    x     padding: itself only
+        #         a    x    x    .    x     the first item: itself only
+        #         b    x    x    .    .     a and itself
+        #
+        # True = hidden. Start with the causal triangle, then hide every padding column.
+        # unsqueeze(1) lines is_padding up with the columns, so it applies to every row.
+        hidden = self.causal_mask[:seq_len, :seq_len] | is_padding.unsqueeze(1)  # (batch_size, seq_len, seq_len)
+        # torch.eye is True on the diagonal, where a position meets itself, and False elsewhere.
+        # ~ flips that: False on the diagonal, True elsewhere. So "& ~eye" sets the diagonal to
+        # False (not hidden) and leaves every other entry as it was.
+        hidden = hidden & ~torch.eye(seq_len, dtype=torch.bool, device=x.device)
+        # every attention head uses the same mask: add a dimension of size 1 for the heads
+        hidden = hidden.unsqueeze(1)  # (batch_size, 1, seq_len, seq_len)
+
         # process through entire module list of attention blocks
         for attn_block in self.attn_blocks:
-            x = attn_block(x, mask=self.causal_mask)  # (batch_size, seq_len, embedding_dim)
+            x = attn_block(x, mask=hidden)  # (batch_size, seq_len, embedding_dim)
         # final layer normalization since attention ends in residual add
         return self.final_norm(x)  # (batch_size, seq_len, embedding_dim)
 

@@ -95,6 +95,97 @@ def test_model_cannot_see_the_future(name):
             assert not torch.allclose(out[:, k + 1 :], changed[:, k + 1 :]), k  # later positions do see it
 
 
+def _redraw_every_weight(model):
+    """Masking is about the wiring, not the weights. Re-draw every weight so no branch starts at zero:
+    with ReZero-style init, attention adds nothing at first and a masking check would be vacuous."""
+    torch.manual_seed(1)
+    for p in model.parameters():
+        p.data.normal_(0, 0.5)
+    return model
+
+
+# The SASRec models whose positions count back from the newest item (v4+). HSTU hides padding too, but
+# its attention divides by the padded length (hstu.py), so its outputs with and without padding agree
+# only up to LayerNorm's epsilon.
+PADDING_FREE = {name: build for name, build in MODELS.items() if name.startswith("sasrec")}
+PADDING_FREE["train_v4"] = lambda: train_v4.SASRec(NUM_ITEMS, MAX_LEN, **SIZE)
+
+
+@pytest.mark.parametrize("name", PADDING_FREE)
+def test_items_get_the_same_output_with_and_without_padding(name):
+    # No position attends to padding, so a short history's items must get exactly what they get when the
+    # same history is fed without the padding in front. train_v4.py takes no timestamps.
+    model = _redraw_every_weight(PADDING_FREE[name]().eval())
+    history, history_ts = (
+        torch.tensor([[3, 7, 11]]),
+        torch.tensor([[900_000_000, 900_000_160, 900_004_000, 900_090_000]]),
+    )
+    padded = torch.tensor([[0, 0, 0, 0, 0, 3, 7, 11]])
+    padded_ts = torch.cat([torch.zeros(1, 5, dtype=torch.long), history_ts], dim=1)  # padding's filler is 0
+    with torch.no_grad():
+        if name == "train_v4":
+            short, long = model(history), model(padded)
+        else:
+            short, long = model(history, history_ts), model(padded, padded_ts)
+    assert torch.isfinite(long).all()
+    assert torch.allclose(long[:, 5:], short, atol=1e-5)
+
+
+@pytest.mark.parametrize("script", [train_v1, train_v2, train_v3], ids=lambda module: module.__name__)
+def test_v1_to_v3_items_never_read_the_padding(script):
+    # v1-v3 count positions from the left, so a padded history can't be compared with an unpadded one.
+    # Instead: change what the padding positions hold (their position embeddings), and the items' outputs
+    # must not move.
+    model = _redraw_every_weight(script.SASRec(NUM_ITEMS, MAX_LEN, dropout_rate=0.0, embedding_dim=16).eval())
+    padded = torch.tensor([[0, 0, 0, 0, 0, 3, 7, 11]])
+    with torch.no_grad():
+        before = model(padded)
+        model.position_embedding_table.weight[:5] = torch.randn(5, 16)  # the rows only the padding uses
+        after = model(padded)
+    assert torch.isfinite(after).all()
+    assert torch.equal(before[:, 5:], after[:, 5:])
+    assert not torch.allclose(before[:, :5], after[:, :5])  # the padding positions themselves do change
+
+
+@pytest.mark.parametrize("name", ["sasrec_relbias", "sasrec_relbias_only", "hstu"])
+def test_the_time_bias_never_reads_a_padding_timestamp(name):
+    # A padding position's timestamp is a filler 0. If an item attended to padding, its time gap to it
+    # would be the date itself (now - 0), and the model could read the calendar date off a short history.
+    # So: another filler, or every real date 20 years later (same gaps between ratings, another date),
+    # must leave the output unchanged at every position that counts in the loss. Position 4, the last
+    # padding position, is one of them: its target is the user's first item.
+    model = _redraw_every_weight(MODELS[name]().eval())
+    padded = torch.tensor([[0, 0, 0, 0, 0, 3, 7, 11]])
+    padded_ts = torch.tensor([[0, 0, 0, 0, 0, 900_000_000, 900_000_160, 900_004_000, 900_090_000]])
+    real = padded_ts > 0
+    other_filler = torch.where(real, padded_ts, torch.tensor(1_234_567_890))
+    twenty_years_later = padded_ts + real * 20 * 365 * 86_400
+    with torch.no_grad():
+        out = model(padded, padded_ts)
+        assert torch.equal(out[:, 4:], model(padded, other_filler)[:, 4:])
+        assert torch.allclose(out[:, 4:], model(padded, twenty_years_later)[:, 4:], atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: train_v1.SASRec(NUM_ITEMS, MAX_LEN, dropout_rate=0.0, embedding_dim=16),
+        lambda: train_v4.SASRec(NUM_ITEMS, MAX_LEN, **SIZE),
+        MODELS["sasrec_relbias_only"],
+    ],
+    ids=["train_v1", "train_v4", "sasrec_relbias_only"],
+)
+def test_a_padding_position_still_has_itself_to_attend_to(build):
+    # With every position hidden from it, a padding position's softmax would be 0 / 0 = NaN, and NaN
+    # spreads to the whole batch through the loss. Each position keeps itself, so the output stays finite.
+    model = _redraw_every_weight(build().eval())
+    items, timestamps = _inputs()
+    items[0] = 0  # a row of nothing but padding
+    with torch.no_grad():
+        out = model(items) if isinstance(model, (train_v1.SASRec, train_v4.SASRec)) else model(items, timestamps)
+    assert torch.isfinite(out).all()
+
+
 @pytest.mark.parametrize("name", ["sasrec_relbias", "hstu"])
 def test_a_model_with_a_time_bias_refuses_to_run_without_timestamps(name):
     # Leaving the timestamps out would drop the time bias silently and give different scores
@@ -259,7 +350,7 @@ def test_v4_to_v7_start_from_hstus_embedding_init(version):
         assert abs(position_table.weight.std().item() - 0.02) < 0.006
         assert abs(time_table.weight.std().item() - 0.02) < 0.006
 
-    # the item embeddings are multiplied by sqrt(dim) going in; positions count back from the last slot
+    # the item embeddings are multiplied by sqrt(dim) going in; positions count back from the last position
     seen = []
     model.dropout_embedding.register_forward_pre_hook(lambda module, args: seen.append(args[0]))
     x = torch.randint(1, 3_417, (2, 199))

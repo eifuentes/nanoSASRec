@@ -121,7 +121,8 @@ def rank_held_out(
             user_seq = [0] * (eval_max_len - seq_len) + user_seq
         all_seqs.append(user_seq)
 
-        # Build the parallel timestamp sequence, one slot longer than the items: it ends with now_ts
+        # Build the parallel timestamp sequence, one entry longer than the items: it ends with now_ts.
+        # Padding gets a filler 0, which the model never reads (no item attends to padding).
         if has_timestamps and user_train_ts is not None:
             ts_seq = list(user_train_ts[user])
             if mode == "test" and user_valid_ts:

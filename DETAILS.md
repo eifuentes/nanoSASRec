@@ -201,7 +201,7 @@ The call stays as it is in 0.5.0 because the v4-v7 results were trained with it,
 
 ## Biases and the output projection in attention
 
-The attention in v1-v7 has four linear layers (the query, key and value projections and an output projection), and none has a bias. The two feed-forward layers do. The rule in v1-v7 is that a linear layer has a bias where the papers' equations write one. Most code, the authors' own included, does otherwise:
+The attention in v1-v7 has four linear layers (the query, key and value projections and an output projection), and none has a bias. The two feed-forward layers do. The rule in v1-v7 is that a linear layer has a bias where the papers' equations write one. Most code, the SASRec authors' own included, does otherwise:
 
 | | Bias on Q, K and V | Output projection | Bias in the feed-forward layers |
 |---|--------------------|-------------------|---------------------------------|

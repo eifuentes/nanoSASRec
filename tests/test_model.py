@@ -113,8 +113,8 @@ PADDING_FREE["train_v4"] = lambda: train_v4.SASRec(NUM_ITEMS, MAX_LEN, **SIZE)
 
 @pytest.mark.parametrize("name", PADDING_FREE)
 def test_items_get_the_same_output_with_and_without_padding(name):
-    # No position attends to padding, so a short history's items must get exactly what they get when the
-    # same history is fed without the padding in front. train_v4.py takes no timestamps.
+    # No item attends to padding, so a short history's items must get what they get when the same
+    # history is fed without the padding in front, up to float rounding. train_v4.py takes no timestamps.
     model = _redraw_every_weight(PADDING_FREE[name]().eval())
     history, history_ts = (
         torch.tensor([[3, 7, 11]]),

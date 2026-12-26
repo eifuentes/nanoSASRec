@@ -1,6 +1,6 @@
 # Extended Details
 
-Running at scale, and side studies that the [README](README.md), [BENCHMARKS](BENCHMARKS.md) and [CURRICULUM](CURRICULUM.md) link to. You don't need it to follow the curriculum. Commits cited here that aren't on main belong to the pull requests that became v0.4.0 and v0.5.0; the top of [CURRICULUM](CURRICULUM.md) says how to fetch them.
+Running at scale, and side studies that the [README](README.md), [BENCHMARKS](BENCHMARKS.md) and [CURRICULUM](CURRICULUM.md) link to. You don't need it to follow the curriculum. Results cite the commit they ran at; [BENCHMARKS](BENCHMARKS.md#reproducibility) says how to check each one out.
 
 ## Remote training on Modal
 
@@ -37,16 +37,17 @@ v4+ scripts save checkpoints so an interrupted run can pick up where it left off
 - **Where and when.** Every 5 epochs by default, and after the last epoch, to `checkpoints/<script>-<dataset>-seed<N>-<hash>/`. `--checkpoint-every N` saves every N epochs, and `--checkpoint-every 0` turns saving off. The hash covers only the arguments that change the weights and differ from their defaults, so adding a new flag to a script doesn't rename existing runs. In v6+ it also covers a `data.py --split` other than the default, so a final fit on `--split train` starts fresh instead of resuming the run you validated.
 - **Resuming.** After any interruption (a crash, Ctrl-C, a preemption), run the same command again. It restores the model, the optimizer and all random number generators from the latest checkpoint. On Modal, checkpoints live on their own Volume and Modal re-runs the command itself, so a preempted job resumes on its own.
 - **Extending a run.** `--epochs` is not part of the hash, so you can extend a finished run by re-running it with a larger `--epochs`. The learning rate is constant, so this matches one longer run.
-- **Changing code.** The hash covers arguments, not code. After changing a training script, delete its run directory (or pass a new `--checkpoint-dir`) so the run starts fresh. Changing a default is caught for you: a run saved under the old default refuses to resume and says which argument changed. So is a change to what a model computes from the same weights. Each model has a `weights_version`, the release in which that last happened (`"1.0.0"` for SASRec, v4-v7; `"0.5.0"` for HSTU, v8+), and each checkpoint records the one it was saved under. A checkpoint saved under another refuses to resume, and `compare.py` refuses to score it. A release that leaves a model alone leaves its checkpoints good, which is why HSTU's 0.5.0 runs still load. Each checkpoint also records the commit that saved it (`git_sha`), which nothing checks.
+- **Changing code.** The hash covers arguments, not code. After changing a training script, delete its run directory (or pass a new `--checkpoint-dir`) so the run starts fresh. Changing a default is caught for you: a run saved under the old default refuses to resume and says which argument changed. So is a change to what a model computes from the same weights. Each model has a `weights_version`, the release in which that last happened (`"1.0.0"` for SASRec, v4-v7; `"0.5.0"` for HSTU, v8+), and each checkpoint records the one it was saved under. A checkpoint saved under another refuses to resume, and `compare.py` refuses to score it. A release that leaves a model alone leaves its checkpoints good, which is why HSTU's 0.5.0 runs still load. (A checkpoint from before 0.5.0 is refused for every model: HSTU measured its time gaps differently then.) Each checkpoint also records the commit that saved it (`git_sha`), which nothing checks.
+- **Changing data.** The hash doesn't cover the data either: `--data-dir` says where the data is, not what it is. To train on another copy of a dataset under the same name (a subsample, re-ordered ties), pass a new `--checkpoint-dir`, or the run resumes the first copy's checkpoints. `compare.py` likewise scores a run on the split that is on disk, so use it only on runs trained on that split: a final fit on `data.py --split train` has seen the test items.
 
 ### When a resumed run matches exactly
 
-A resumed run matches an uninterrupted one exactly on CPU (`tests/test_checkpoint.py`). On GPU, two things can break that:
+A resumed run matches an uninterrupted one exactly on CPU (`tests/test_checkpoint.py`). On a CUDA GPU, two things can break that (on Apple GPUs, `--device mps`, no run repeats to the last bit, resumed or not):
 
 - **Summation order.** v7+ look up a learned bias for every pair of positions, so millions of entries read the same few hundred rows of each bias table. In the backward pass, CUDA sums their gradients in whatever order its threads finish. Floating-point addition depends on order, so the last bits change from run to run, and over training that grows to the third or fourth decimal of the loss. `--deterministic` makes PyTorch use fixed-order versions of those operations, so v7+ repeat exactly too, at about 20% more time per epoch (v7 on ML-20M, A10). v4-v6 have no bias tables and repeat exactly without it.
 - **GPU model.** Different GPU models can run different kernels, so their results differ in the last bits even with `--deterministic`. Modal's `A10` can be either an A10 or an A10G, so a run preempted on one and resumed on the other won't match exactly.
 
-This drift is the same kind of noise as changing the seed, and no larger. After 3 epochs of v7 on ML-20M it moved NDCG@10 by 0.0004 (0.1527 vs 0.1531) and left HR@10 unchanged, inside the seed-to-seed std of about 0.0008 ([Reading the Metrics](CURRICULUM.md#reading-the-metrics)). It doesn't change any conclusion in this repo.
+This drift is the same kind of noise as changing the seed, and no larger. After 3 epochs of v7 on ML-20M it moved NDCG@10 by 0.0004 (0.1527 vs 0.1531) and left HR@10 unchanged, inside the seed-to-seed std of about 0.0006 for NDCG@10 ([Reading the Metrics](CURRICULUM.md#reading-the-metrics)). It doesn't change any conclusion in this repo.
 
 ## Why embedding tables start small
 
@@ -59,12 +60,12 @@ Every version starts its embedding tables small. The item table's std is 0.024 o
 | `big-small-scores` | N(0, 1), scaled back to v4's size wherever they are read | 0.001 | 5.53 | 0.2328 | 0.2260 |
 | `big-fast` | N(0, 1) | 0.001 × how much larger each table starts: 0.057 (items), 0.011 (positions) | 10.27 | 0.3070 | 0.2854 |
 
-N(0, 1) tables cost v4 7 points of validation HR@10 (`big`). Two things change when the tables start larger:
+N(0, 1) tables cost v4 7.4 points of validation HR@10 (`big`). Two things change when the tables start larger:
 
 - **The first scores are larger.** The model scores an item by a dot product with its embedding, so the scores start many times larger, and the loss starts at 19 where guessing gives 5.55.
 - **The tables are slower to change.** Adam moves a weight by at most about the learning rate per step, however large the weight or its gradient (Kingma & Ba 2015). At learning rate 0.001, a table with std 1 needs at least 1,000 steps to move as far as its own spread: 21 of the run's 200 epochs. At std 0.018 it needs 18 steps.
 
-The other two rows pull these apart. `big-small-scores` divides each table by how much larger it starts than v4's (about 57 times for the items, 11 for the positions) wherever the model reads it, so it starts out computing what v4 computes, with the same first scores and a loss near chance, but its tables are still large next to the optimizer's steps. It ends 8 points below v4 on validation. `big-fast` keeps the large first scores but multiplies each table's learning rate by the same factor, so the tables change as fast for their size as v4's do. It ends level with v4 on validation (0.3070 against 0.3096) and 1 point lower on test, where `big` is 7.4 points lower. The cost comes from the slow tables, not the large first scores. (v0.5.0 ran the same study on v4's earlier init, with a single factor of sqrt(d) for both tables, and found the same; commit `45e097d`.)
+The other two rows pull these apart. `big-small-scores` divides each table by how much larger it starts than v4's (about 57 times for the items, 11 for the positions) wherever the model reads it, so it starts out computing what v4 computes, with the same first scores and a loss near chance, but its tables are still large next to the optimizer's steps. It ends 7.7 points below v4 on validation. `big-fast` keeps the large first scores but multiplies each table's learning rate by the same factor, so the tables change as fast for their size as v4's do. It ends level with v4 on validation (0.3070 against 0.3096) and 1 point lower on test, where `big` is 7.7 points lower. Nearly all of the cost comes from the slow tables, not the large first scores. (v0.5.0 ran the same study on v4's earlier init, with a single factor of sqrt(d) for both tables, and found the same; commit `45e097d`.)
 
 v1 shows the same cost on the SASRec paper's protocol: more than 8 points of HR@10 ([CURRICULUM v1](CURRICULUM.md#v1-vanilla-sasrec--bce-loss)).
 
@@ -124,25 +125,25 @@ This section is a record of v0.5.0, and the study behind v1.0.0's change to v4-v
 
 | v7 on ML-20M | Item table starts at | Items go in at | Position table starts at | Val HR@10 | Val NDCG@10 | Test HR@10 | Test NDCG@10 |
 |--------------|----------------------|----------------|--------------------------|-----------|-------------|------------|--------------|
-| v7 as written | std 0.0625 | 0.0625 | 0.0625 | 0.3996 | 0.2373 | 0.3656 | 0.2202 |
+| v0.5.0's v7 | std 0.0625 | 0.0625 | 0.0625 | 0.3996 | 0.2373 | 0.3656 | 0.2202 |
 | The authors' init | std 0.0086 | 0.138 (× sqrt(d)) | 0.066 | 0.3945 | 0.2347 | 0.3603 | 0.2169 |
 
 The authors' init ends 0.5 points of HR@10 behind on both validation and test. That is beyond the noise between two single runs (about 0.3 points, [Reading the Metrics](CURRICULUM.md#reading-the-metrics)), though it is one seed of each. On validation the two were level at epochs 10 and 20 (0.3593 against 0.3606 at epoch 20), and the authors' init was 0.4 to 0.6 points behind at every check from epoch 30 on.
 
-The second row starts v7 the way v1-v3 start: both embedding tables and every linear weight are drawn Glorot uniform, and the item embeddings are multiplied by sqrt(d) going in. The relative bias tables, which v1-v3 lack, start as in v7. So two things differ: the item table, which the scores read, starts 7 times smaller, and the items go in at twice the size of the positions, where v7 has them equal. We haven't tested which of the two matters.
+The second row starts v7 the way v1-v3 start: both embedding tables and every linear weight are drawn Glorot uniform, and the item embeddings are multiplied by sqrt(d) going in. The relative bias tables, which v1-v3 lack, start as in v0.5.0's v7. So two things differ: the item table, which the scores read, starts 7 times smaller, and the items go in at twice the size of the positions, where v0.5.0's v7 has them equal. We haven't tested which of the two matters.
 
-Half a point matters when v7 is compared with HSTU. v8, HSTU's layer with v7's loss, scores 0.3913 on validation and 0.3582 on test. That is 0.8 and 0.7 points behind v7 as written in v0.5.0, and 0.3 and 0.2 behind v7 with the authors' init, at the edge of the noise on validation and inside it on test. On v1.0.0's code, where v7 starts its embeddings as HSTU does and can't read the date through padding (below), the two tie ([CURRICULUM v8](CURRICULUM.md#v8-hstu)).
+Half a point matters when v7 is compared with HSTU. v8, HSTU's layer with v7's loss, scores 0.3913 on validation and 0.3582 on test. That is 0.8 and 0.7 points behind v0.5.0's v7, and 0.3 and 0.2 behind v7 with the authors' init, at the edge of the noise on validation and inside it on test. On v1.0.0's code, where v7 starts its embeddings as HSTU does and can't read the date through padding (below), the two tie ([CURRICULUM v8](CURRICULUM.md#v8-hstu)).
 
-Under v9's recipe (`--negatives position --temperature 0.05 --l2-norm`), where SASRec's block leads HSTU's by 0.45 points over three seeds, the gap between the two inits goes away. Here is the same script with those three flags, one run at commit `06cf12e`, against the release runs at `b910df8` (8 blocks, 100 epochs):
+Under v9's recipe (`--negatives position --temperature 0.05 --l2-norm`), where SASRec's block led HSTU's layer by 0.45 points over three seeds in v0.5.0, the gap between the two inits goes away. Here is the same script with those three flags, one run at commit `06cf12e`, against the release runs at `b910df8` (8 blocks, 100 epochs):
 
 | v7 + v9's recipe on ML-20M | Val HR@10 | Test HR@10 | Test NDCG@10 |
 |----------------------------|-----------|------------|--------------|
-| v7 as written, seed 42 | 0.4080 | 0.3713 | 0.2259 |
-| v7 as written, mean of seeds 42-44 | 0.4086 | 0.3722 | 0.2273 |
+| v0.5.0's v7, seed 42 | 0.4080 | 0.3713 | 0.2259 |
+| v0.5.0's v7, mean of seeds 42-44 | 0.4086 | 0.3722 | 0.2273 |
 | The authors' init, seed 42 | 0.4087 | 0.3728 | 0.2274 |
 | v9 (HSTU), mean of seeds 42-44 | 0.4043 | 0.3676 | 0.2244 |
 
-The authors' init lands within 0.15 points of v7 as written on every metric, a tie, and next to the mean of its three seeds. It is 0.5 points of test HR@10 and 0.3 of NDCG@10 ahead of v9's mean, beyond the noise for one run against a mean of three (about 0.26 points of HR@10). So under the recipe, the lead of SASRec's block over HSTU's doesn't come from v4-v7's init. On validation the authors' init was ahead early (0.35 points at epoch 10, 0.18 at epoch 50) and within 0.1 from epoch 60 on. We haven't tested why the recipe removes the gap.
+The authors' init lands within 0.15 points of v0.5.0's v7 on every metric, a tie, and next to the mean of its three seeds. It is 0.5 points of test HR@10 and 0.3 of NDCG@10 ahead of v9's mean, beyond the noise for one run against a mean of three (about 0.29 points of HR@10). So under the recipe, the lead SASRec's block had over HSTU's layer in v0.5.0 didn't come from v4-v7's init. v1.0.0's runs say where it did come from: what v7 could read through padding (below). On validation the authors' init was ahead early (0.35 points at epoch 10, 0.18 at epoch 50) and within 0.1 from epoch 60 on. We haven't tested why the recipe removes the gap.
 
 v0.5.0's v4-v7 init wasn't better everywhere: on HSTU's layer it was 0.9 points behind HSTU's own init (validation, epoch 50, commit `70056a2`). Together with the half point above, that made the case for one init for both layers in v1.0.0.
 
@@ -196,22 +197,29 @@ train_v7.main()
 
 ## What v0.5.0's v7 could read through padding
 
-A history shorter than the model's input is filled on the left with item 0, and its timestamps with 0. In v0.5.0, attention in v1-v7 hid only later positions, so the items of a short history attended to that padding. On its own that is harmless: on ML-1M over seeds 42, 43 and 44, v4 with padding visible and hidden tie (validation HR@10 0.3122 against 0.3135, test 0.3013 against 0.2998, means of three). But v7's time bias reads each key's timestamp:
+A history shorter than the model's input is filled on the left with item 0, and its timestamps with 0. In v0.5.0, attention in v1-v7 hid only later positions, so the items of a short history attended to that padding. On its own that is harmless: on ML-1M over seeds 42, 43 and 44, v4 with padding visible and hidden tie (validation HR@10 0.3122 against 0.3135, test 0.3013 against 0.2998, means of three, on a MacBook at commit `637b8c1`; the seed std of test HR@10 is about 0.3 points). But v7's time bias reads each key's timestamp:
 
 - It looks up the gap between "now" and each position's timestamp. For a padding position that gap is now - 0, the date itself, which lands in time bucket 68 (before 2003-03-04), 69 (until 2014-10-27) or 70 (after). No gap between two real ratings reaches those buckets.
 - So v7 learned three bias rows that told it roughly which decade a short history came from: 80.6% of ML-20M's test users. v8+ never saw it, because HSTU's attention hides padding.
 - It didn't leak the held-out item, and "now" is a legitimate input. But it was accidental, undocumented, and only one side of the SASRec-against-HSTU comparison had it.
 
-Scoring two 8-block v7 checkpoints again on the test set with those three rows replaced by their mean (trained at commit `0ac6bb1`, on v1.0.0's init with padding still visible):
+Scoring two 8-block v7 checkpoints again on the test set with those three rows replaced by their mean (trained at commit `637b8c1`, on v1.0.0's init with padding still visible, and scored on a MacBook, which is why the first number is 0.3614 where the training log, from an A10, has 0.3615):
 
 | Run | Test HR@10 as trained | Without the date signal | Change |
 |---|---|---|---|
 | v7 | 0.3614 | 0.3588 | -0.26 points |
 | v7 + v9's recipe | 0.3732 | 0.3698 | -0.34 points |
 
-Users with a full history are unchanged. This is an upper bound: the models were trained with the signal and scored without it. Visible padding also told v7 how short a history was, which hiding it removes too. Plain v7 retrained with padding hidden (commit `2897e03`) scores 0.3595 on test and 0.3942 on validation, against 0.3615 and 0.3971 with padding visible: 0.2 points for both signals together, a tie between two single runs. HSTU still knows how short a history is, because v8+ count positions forward from each user's oldest item.
+Users with a full history are unchanged. For the date alone this is an upper bound: the models were trained with the signal and scored without it. But the date wasn't all that padding carried. The number of padding positions a short history's items attended to also showed the model, directly, how short the history was, and hiding padding removes that too. Retrained with padding hidden (seed 42):
 
-From v1.0.0 on, attention hides padding in every version, as the SASRec authors' code and HSTU do: no position attends to a padding position, and every position still attends to itself ([CURRICULUM v1](CURRICULUM.md#v1-vanilla-sasrec--bce-loss)). The filler timestamp is never read.
+| Run | Test HR@10, padding visible | Padding hidden | Change |
+|---|---|---|---|
+| v7 | 0.3615 | 0.3595 | -0.20 points |
+| v7 + v9's recipe | 0.3732 | 0.3675 | -0.57 points |
+
+For plain v7 that is a tie between two single runs (-0.29 on validation, 0.3971 to 0.3942; the hidden run is at commit `eecfed9`). For v7 + v9's recipe it is beyond the noise, and more than the date rows account for; its other four seeds, all with padding hidden, score 0.3654 to 0.3693, below every run we have with padding visible (0.3713 to 0.3732, over three seeds and three inits). We haven't measured what the rest is. HSTU still reads a history's length directly: v8+ count positions forward from each user's oldest item, so the last item's position is the length. v7 counts back from the newest item, so only the oldest item's position says it.
+
+From v1.0.0 on, attention hides padding in every version, as the SASRec authors' code and HSTU do: no item attends to a padding position. In SASRec's softmax attention a padding position still attends to itself, so its row isn't empty ([CURRICULUM v1](CURRICULUM.md#v1-vanilla-sasrec--bce-loss)); in HSTU it attends to nothing. Either way the filler timestamp reaches no output.
 
 ## Biases and the output projection in attention
 
@@ -229,18 +237,18 @@ The attention in v1-v7 has four linear layers (the query, key and value projecti
 - **They have little to do here.** A bias on the keys changes nothing: it adds the same amount to every score a query compares, and softmax ignores that. A bias on the values or on the output projection adds one fixed vector to every position's output (softmax weights sum to 1), which the feed-forward's last bias already does. Only a bias on the queries gives the model something new: a score for each key that doesn't depend on which position is asking.
 - **The output projection is the Transformer's.** With one head, as in v1-v4, it adds nothing the value projection couldn't do alone, since two matrices applied in a row are one matrix. With several heads (v5+), each head works in its own slice of the vector, and the output projection lets every head write to all of it.
 
-Does any of this move the results? Here is `train_v1.py` on ML-1M with each layout (200 epochs, seed 42, on a MacBook GPU with `--device mps`, commit `da1f647`):
+Does any of this move the results? Here is `train_v1.py` on ML-1M with each layout (200 epochs, seed 42, on a Modal A10 with `--device cuda`, commit `2597319`):
 
 | Attention layout | Bias on Q, K and V | Output projection | Test HR@10 | Test NDCG@10 | Full-catalog val HR@10 | Full-catalog test HR@10 |
 |------------------|--------------------|-------------------|------------|--------------|------------------------|-------------------------|
-| `as-written`: v1 | no | yes | 0.8220 | 0.5926 | 0.2578 | 0.2402 |
-| `paper`: its Eq. 3 | no | no | 0.8185 | 0.5905 | 0.2609 | 0.2407 |
-| `authors`: the authors' code | yes | no | 0.8154 | 0.5923 | 0.2535 | 0.2373 |
-| `pytorch`: `nn.MultiheadAttention` | yes | yes, with a bias | 0.8171 | 0.5896 | 0.2520 | 0.2344 |
+| `as-written`: v1 | no | yes | 0.8192 | 0.5887 | 0.2531 | 0.2374 |
+| `paper`: its Eq. 3 | no | no | 0.8162 | 0.5887 | 0.2545 | 0.2440 |
+| `authors`: the authors' code | yes | no | 0.8207 | 0.5907 | 0.2478 | 0.2368 |
+| `pytorch`: `nn.MultiheadAttention` | yes | yes, with a bias | 0.8217 | 0.5897 | 0.2457 | 0.2361 |
 
 The first two metrics are v1's own, against 100 sampled items; the last two rank against the whole catalog (CURRICULUM v4).
 
-The four layouts are within a point of each other on every metric. A single run carries about 0.5 points of test-set noise on the sampled metric and 0.6 against the full catalog, and two Mac runs of the same command differ by about 0.2. The two layouts without biases score a little higher against the full catalog. Nothing here favors adding the biases, so v1-v7 keep the paper's equations. We haven't run this comparison on ML-20M.
+The four layouts are within a point of each other on every metric, and a single run carries about 0.5 points of test-set noise on the sampled metric and 0.6 against the full catalog. (The first row repeats v1's own A10 run in CURRICULUM v4 to the last digit, so the script leaves v1 as it is.) Nothing here favors adding the biases, so v1-v7 keep the paper's equations. We haven't run this comparison on ML-20M.
 
 <details>
 <summary>The script that produced the four rows</summary>
@@ -248,10 +256,10 @@ The four layouts are within a point of each other on every metric. A single run 
 ```python
 # Save as attention_layers.py in the repo root. It runs train_v1.py with its attention laid out one of four ways,
 # then scores the trained model against the full catalog as well:
-#   uv run python attention_layers.py as-written --device mps   # v1: no biases, and an output projection
-#   uv run python attention_layers.py paper --device mps        # no biases, no output projection (the paper's Eq. 3)
-#   uv run python attention_layers.py authors --device mps      # a bias on Q, K and V, no output projection
-#   uv run python attention_layers.py pytorch --device mps      # a bias on Q, K, V and the output projection
+#   uv run python attention_layers.py as-written --device cuda   # v1: no biases, and an output projection
+#   uv run python attention_layers.py paper --device cuda        # no biases, no output projection (the paper's Eq. 3)
+#   uv run python attention_layers.py authors --device cuda      # a bias on Q, K and V, no output projection
+#   uv run python attention_layers.py pytorch --device cuda      # a bias on Q, K, V and the output projection
 import sys
 
 import torch

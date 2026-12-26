@@ -281,6 +281,23 @@ def test_v4_model_cannot_see_the_future(wiring):
 
 
 @pytest.mark.parametrize("script", [train_v1, train_v2, train_v3], ids=lambda module: module.__name__)
+def test_v1_to_v3_cannot_see_the_future(script):
+    # test_model_cannot_see_the_future, on each single-file script's own copy of the model: change
+    # the items after position k, for every k, and the outputs up to k must stay the same
+    model = _redraw_every_weight(script.SASRec(NUM_ITEMS, MAX_LEN, **SIZE)).eval()
+    items, _ = _inputs()
+    with torch.no_grad():
+        out = model(items)
+        for k in range(SEQ_LEN - 1):
+            changed_items = items.clone()
+            later = changed_items[:, k + 1 :]
+            changed_items[:, k + 1 :] = torch.where(later != 0, later % NUM_ITEMS + 1, later)  # other valid ids
+            changed = model(changed_items)
+            assert torch.allclose(out[:, : k + 1], changed[:, : k + 1], atol=1e-6), k
+            assert not torch.allclose(out[:, k + 1 :], changed[:, k + 1 :]), k  # later positions do see it
+
+
+@pytest.mark.parametrize("script", [train_v1, train_v2, train_v3], ids=lambda module: module.__name__)
 def test_v1_to_v3_start_from_the_sasrec_authors_init(script):
     # Glorot uniform for both embedding tables and every linear layer, zero biases, a zero padding row
     torch.manual_seed(0)

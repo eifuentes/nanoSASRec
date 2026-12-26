@@ -8,7 +8,7 @@ Run using the command: `uv run python train_v3.py --epochs 200 --eval-every 20`
 Be sure to specify the device you want to run on using the --device argument.
 
 References:
-    - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture. The authors also released code with
+    - Kang & McAuley, ICDM 2018 (arxiv: 1808.09781) - SASRec architecture. The authors also released code with
       the paper. Where the paper leaves something out (the starting weights, padding in attention), this
       script follows that code. The comments call it "the SASRec authors' code".
     - Glorot & Bengio, AISTATS 2010 (PMLR 9:249-256) - Glorot uniform init, which the SASRec authors' code starts from
@@ -47,9 +47,18 @@ def set_seed(seed: int):
 def load_data(
     data_dir: str, dataset: str
 ) -> Tuple[Dict[int, List[int]], Dict[int, List[int]], Dict[int, List[int]], int, int, Dict[int, str]]:
-    """Load preprocessed dataset split from disk.
+    """Read the split that `python data.py --dataset <name>` wrote to data_dir/dataset/split.json.
 
-    Returns: user_train, user_valid, user_test, num_users, num_items, item_id_map
+    Each user's ratings are sorted by time. The last item is held out as the test item, the one
+    before it as the validation item, and the rest is the training sequence (leave-one-out).
+    Users and items are numbered from 1; item 0 is padding.
+
+    Returns:
+        user_train: user -> training item IDs, oldest first
+        user_valid: user -> [validation item]
+        user_test: user -> [test item]
+        num_users, num_items: counts, so IDs run 1..num_users and 1..num_items
+        item_id_map: item ID -> the dataset's own item ID (the MovieLens movie ID)
     """
     dataset_split_filepath = f"{data_dir}/{dataset}/split.json"
     assert os.path.exists(dataset_split_filepath), f"Run `python data.py --dataset {dataset}` first"
@@ -69,6 +78,12 @@ def load_data(
     user_train = {int(k): v for k, v in dataset_split["user_train"].items()}
     user_valid = {int(k): v for k, v in dataset_split["user_valid"].items()}
     user_test = {int(k): v for k, v in dataset_split["user_test"].items()}
+    # ... and one validation and one test item for every user. data.py holds nothing out of a history
+    # with fewer than 3 items (v6+ skip such users)
+    assert all(user_valid[user] and user_test[user] for user in user_train), (
+        f"some users in {dataset_split_filepath} have fewer than 3 interactions, so no validation or test "
+        "item: v1-v4 need at least 3 per user (v6+ skip such users)"
+    )
 
     num_users: int = dataset_split["num_users"]
     num_items: int = dataset_split["num_items"]
@@ -92,23 +107,24 @@ def load_item_titles(data_dir: str, dataset: str, item_id_map: Dict[int, str]) -
 def sample_batch(
     user_train: Dict[int, List[int]], num_users: int, num_items: int, max_len: int, batch_size: int, num_negs: int
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Constructs a training batch for autoregressive sequence recommendation models like SASRec.
+    """Sample batch_size distinct users and build one training batch.
 
-    Returns three numpy arrays each comprised of sampled users of batch_size to create the batch
-        - input of user's sequences truncated to remove the last item, shape(batch_size, max_len -1)
-        - positive targets are the shifted-by-one ground truth next items, shape(batch_size, max_len -1)
-        - target of per user unseen items treated as negatives to be used in contrastive training, shape(batch_size, num_negs)
+    Each history is cut to its last max_len items and left-padded with 0. The input is seq[:-1] and
+    the targets are seq[1:], so position t is trained to predict item t + 1. Each user also gets
+    num_negs random items from outside their training history as negatives, shared by every
+    position. They are drawn with replacement, so one can appear twice.
 
-    The batches are NumPy int64 arrays; torch.as_tensor turns them into LongTensors without a copy
-    on CPU.
+    Returns NumPy int64 arrays (torch.as_tensor turns them into LongTensors without a copy on CPU):
+        input_seq: (batch_size, max_len - 1) item IDs the model reads
+        pos_seq: (batch_size, max_len - 1) the next item at each position, 0 where padded
+        neg_seq: (batch_size, num_negs) the user's negatives
     """
     # 1. Sample users
     # NOTE: random.sample is 'without replacement', gives unique users
     batch_users = random.sample(range(1, num_users + 1), k=batch_size)
 
     # 2. Pre-allocate matrices in memory of type int64 which is equal to torch LongTensor later
-    # NOTE: (max_len - 1) is a result of the position prediction setup of autoregressive models like SASRec
+    # NOTE: max_len - 1 columns: the first item is only ever an input and the last only ever a target
     input_seq_batch = np.zeros((batch_size, max_len - 1), dtype=np.int64)
     target_pos_seq_batch = np.zeros((batch_size, max_len - 1), dtype=np.int64)
     # NOTE: We sample a set of negatives per user that get reused for each position/target combination
@@ -131,15 +147,15 @@ def sample_batch(
             # NOTE: the sequence is ordered by time starting with oldest to newest
             user_seq = user_seq[user_seq_len - max_len :]
         else:
-            # Pad with 0 at the beginning (pre-padding)
+            # Pad with 0 on the left, so the most recent item is always in the last column
             user_seq = [0] * (max_len - user_seq_len) + user_seq
 
-        # 4. Shift sequences for autoregressive prediction
-        # input is 0 to t-1, target is 1 to t
+        # 4. Shift by one: position t reads the items up to t and is trained to predict item t + 1
         input_user_seq = user_seq[:-1]
         target_user_seq = user_seq[1:]
 
-        # 5. Sample `num_negs` negatives per user using a rejection sampling approach
+        # 5. Draw num_negs negatives for this user by rejection sampling: draw random items and keep
+        # the ones outside the user's history, until there are num_negs
         user_negs = np.zeros(num_negs, dtype=np.int64)
 
         # Rejection sampling loop
@@ -148,7 +164,7 @@ def sample_batch(
             # Sample a block of random IDs in C-speed, then filter in python.
             # Uses NumPy's global RNG so set_seed(...) controls sampling.
             # NOTE: `num_items + 1` is due to exclusive nature of randint on the high side so all item ids are included
-            # NOTE: we start with 1 in randint since 0 is reserved for the padding token in the item ID lookups
+            # NOTE: we start with 1 in randint since 0 is the padding ID
             samples = np.random.randint(1, num_items + 1, size=num_negs - count)
             for s in samples:
                 if s not in seen_items:
@@ -168,10 +184,10 @@ def sample_batch(
 def init_weights(module: nn.Module):
     """Glorot uniform init for embeddings and linear layers, as in the SASRec authors' code.
 
-    Each weight is drawn uniformly from ±sqrt(6 / (rows + columns)) (Glorot & Bengio 2010), and
-    biases start at zero. The paper doesn't describe an init; this is what its released code
-    does, through TensorFlow's defaults. LayerNorm keeps PyTorch's default (weight 1, bias 0),
-    and the padding row stays zero.
+    Each weight is drawn uniformly from ±sqrt(6 / (rows + columns)) (Glorot & Bengio 2010; PyTorch
+    names it after Xavier Glorot, nn.init.xavier_uniform_), and biases start at zero. The paper
+    doesn't describe an init; this is what its released code does, through TensorFlow's defaults.
+    LayerNorm keeps PyTorch's default (weight 1, bias 0), and the padding row stays zero.
 
     Left alone, PyTorch would start both embedding tables at N(0, 1), about 40 times larger than
     the item table is here on ML-1M (std 0.024). CURRICULUM v1 shows what that costs.
@@ -205,7 +221,7 @@ class SelfAttention(nn.Module):
         # setup the attention projections. No biases: the SASRec paper's Eq. 3 has none here, and its Eq. 4 gives
         # the feed-forward layers theirs. (The SASRec authors' code has them here too, TensorFlow's default.)
         # out_proj is the Transformer's output projection (Vaswani et al. 2017), which mixes the heads back
-        # together. The paper and the authors' code don't have one (CURRICULUM, Differences).
+        # together. The SASRec paper and the SASRec authors' code have none (CURRICULUM, Differences).
         self.query_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.key_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.value_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
@@ -215,12 +231,12 @@ class SelfAttention(nn.Module):
         """Scaled Dot-Product Self-Attention.
 
         Args:
-            x (torch.Tensor): input tensor of size(batch_size, seq_len, embedding_dim)
-            mask (torch.Tensor): boolean tensor of size(batch_size, 1, seq_len, seq_len), True where a
+            x (torch.Tensor): input tensor of shape (batch_size, seq_len, embedding_dim)
+            mask (torch.Tensor): boolean tensor of shape (batch_size, 1, seq_len, seq_len), True where a
                 position (row) may not attend to another (column). Built in SASRec.forward.
 
         Returns:
-            torch.Tensor: attended input tensor of size(batch_size, seq_len, embedding_dim)
+            torch.Tensor: attended input tensor of shape (batch_size, seq_len, embedding_dim)
         """
         # input tensor x is of shape (batch_size, seq_len, embedding_dim)
         batch_size, seq_len, embedding_dim = x.size()
@@ -463,7 +479,7 @@ def evaluate(
             start_idx = seq_len - eval_max_len
             user_seq = user_seq[start_idx:]
         else:
-            # 0 is reserved value for padding values
+            # 0 is the padding ID
             num_pads = eval_max_len - seq_len
             pad_seq = [0] * num_pads
             user_seq = pad_seq + user_seq
@@ -473,7 +489,7 @@ def evaluate(
         output_seq = model.forward(input_seq)  # (batch_size, seq_len, embedding_dim)
         output_pred = output_seq[:, -1, :]
 
-        # determine ground truth in leave one out evaluation methodology
+        # the held-out item to rank: the validation item or the test item
         if mode == "valid":
             ground_truth = user_valid[user][0]
         else:
@@ -592,7 +608,12 @@ def main():
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate for optimizer during training")
     parser.add_argument("--epochs", type=int, default=200, help="Number of epochs for training")
     parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
-    parser.add_argument("--t", type=float, default=0.75, help="gBCE calibration parameter (0 <= t <= 1)")
+    parser.add_argument(
+        "--t",
+        type=float,
+        default=0.75,
+        help="gBCE's t, from 0 (plain BCE) to 1 (the full correction for sampling only a few negatives)",
+    )
     parser.add_argument("--topk", type=int, default=10, help="Cutoff for HR@K and NDCG@K")
     parser.add_argument("--eval-every", type=int, default=20, help="Evaluate every N epochs")
     parser.add_argument("--device", type=str, default="cpu", help="Device to run computation")
@@ -642,16 +663,16 @@ def main():
         model.train()
         # sum the loss over the epoch's batches, to log its average at the end
         epoch_loss = 0.0
-        # initialize average batch positive probability to log every iteration
+        # sum each batch's average P(positive) over the epoch, to log its average at the end
         avg_pos_prob = 0.0
         # iterate over batches per epoch and update model parameters given loss
         for batch_idx in range(batches_per_epoch):
             # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
-            # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
-            # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
-            # each row in batch_size is a sampled user
+            # One batch: each row is one sampled user. input_seq and pos_seq are (batch_size, max_len - 1);
+            # pos_seq is input_seq shifted by one, so column t holds the item position t should predict.
+            # neg_seq is (batch_size, num_negs): one set of negatives per user, shared by every position.
             input_seq, pos_seq, neg_seq = sample_batch(
                 user_train,
                 num_users=num_users,
@@ -671,44 +692,52 @@ def main():
             pos_embedding_seq = model.item_embedding_table(pos_seq)  # (batch_size, seq_len, embedding_dim)
             neg_embedding_seq = model.item_embedding_table(neg_seq)  # (batch_size, num_negs, embedding_dim)
 
-            # Calculate the scores aka logits with the processed input sequence for the positive and negative examples each
+            # Score the candidates (the scores are also called logits). For the positive, multiply each
+            # position's output by its own target's embedding and sum over the embedding dimension: one
+            # score per position.
             pos_logits_seq = torch.multiply(output_embedding_seq, pos_embedding_seq).sum(
                 dim=-1
-            )  # size(batch_size, seq_len)
+            )  # (batch_size, seq_len)
+            # For the negatives, every position is scored against every one of the user's negatives. The
+            # output is (batch_size, seq_len, dim) and the negatives are (batch_size, num_negs, dim), so
+            # transpose(1, 2) turns the negatives into (batch_size, dim, num_negs) and the matmul gives
+            # one score for each (position, negative) pair.
             neg_logits_seq = torch.matmul(
                 output_embedding_seq, neg_embedding_seq.transpose(1, 2)
-            )  # size(batch_size, seq_len, num_negs)
+            )  # (batch_size, seq_len, num_negs)
 
             # Compute positive and negative sequence probabilities from logits
 
-            # NOTE numerical stability: sigmoid can output values at exactly 0.0 or 1.0
+            # numerical stability: sigmoid can output values at exactly 0.0 or 1.0
             # due to floating point, and log(0) = -inf which poisons the loss.
             # clamp keeps probabilities in (eps, 1-eps) so log is always finite.
-            # in practice, use torch nn.BCEWithLogitsLoss which avoids this entirely
-            # by never computing log(sigmoid(x)) directly. Below is for education purposes.
+            # in practice, use nn.BCEWithLogitsLoss which avoids this entirely
+            # by never computing log(sigmoid(x)) directly.
             # Clamped entries also get zero gradient, so a score that is confidently wrong stops
             # learning; BCEWithLogitsLoss has neither problem.
-            pos_probas_seq = pos_logits_seq.sigmoid().clamp(eps, 1 - eps)  # size(batch_size, seq_len)
-            neg_probas_seq = neg_logits_seq.sigmoid().clamp(eps, 1 - eps)  # size(batch_size, seq_len, num_negs)
-            # accumulate average positive probability per batch
-            # over real targets only: a padded target scores exactly 0.5 and would pull the average toward it
+            pos_probas_seq = pos_logits_seq.sigmoid().clamp(eps, 1 - eps)  # (batch_size, seq_len)
+            neg_probas_seq = neg_logits_seq.sigmoid().clamp(eps, 1 - eps)  # (batch_size, seq_len, num_negs)
+            # add this batch's average P(positive), over real targets only: a padding target scores
+            # exactly 0.5 and would pull the average toward it
             avg_pos_prob += pos_probas_seq[pos_seq != 0].mean().item()
 
             # Calculate generalized binary cross entropy (gBCE) loss (Petrov & Macdonald, RecSys 2023)
             # BCE: -log(P) for the positive (push toward 1), -log(1-P) for each negative (push toward 0).
             # With k sampled negatives out of (num_items - 1), BCE learns probabilities that are far too high,
             # because the model sees far fewer negatives than really exist (overconfidence).
-            # gBCE raises the positive probability to a power beta < 1, which is the same as
+            # gBCE raises the positive probability to a power beta <= 1, which is the same as
             # multiplying the positive term by beta: -log(P^beta) = beta * -log(P).
             #   alpha = k / (num_items - 1)                 the fraction of negatives we sample
             #   beta  = alpha * (t * (1 - 1/alpha) + 1/alpha)
-            # t = 0 gives beta = 1 (plain BCE); t = 1 gives beta = alpha (fully calibrated).
+            # t = 0 gives beta = 1 (plain BCE); t = 1 gives beta = alpha, the full correction: in the
+            # paper's derivation the probabilities then match how often the item really is next (they
+            # are "calibrated").
             # As in Petrov & Macdonald's (2023) implementation, average over the positive and the
             # k negatives.
             alpha = args.num_negatives / (num_items - 1)
             beta = alpha * (args.t * (1 - 1 / alpha) + 1 / alpha)
-            pos_loss_seq = beta * pos_probas_seq.log().neg()  # size(batch_size, seq_len)
-            neg_loss_seq = (1 - neg_probas_seq).log().neg().sum(dim=-1)  # size(batch_size, seq_len)
+            pos_loss_seq = beta * pos_probas_seq.log().neg()  # (batch_size, seq_len)
+            neg_loss_seq = (1 - neg_probas_seq).log().neg().sum(dim=-1)  # (batch_size, seq_len)
             loss = (pos_loss_seq + neg_loss_seq) / (args.num_negatives + 1)
 
             # Apply mask to remove positions that have padding values as positive targets
@@ -717,14 +746,14 @@ def main():
             # original (padded):  [0, 0, 0, A, B, C]
             #             input:  [0, 0, 0, A, B]     (padded[:-1])
             #            target:  [0, 0, A, B, C]     (padded[1:])
-            mask = pos_seq != 0  # boolean True where pad value `0` is not present
+            mask = pos_seq != 0  # True where the target is a real item, False where it is padding (0)
             loss = loss * mask
             # preserves averaging with variable padded sequences over only valid positions
             gbce = loss.sum() / mask.sum()
             # Conduct backwards propagation and update parameters
             gbce.backward()
             optimizer.step()
-            # log current batch iteration loss value
+            # add this batch's loss to the epoch total
             epoch_loss += gbce.item()
 
         # log loss and periodically do evaluation

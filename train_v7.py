@@ -1,15 +1,16 @@
 """
-train_v7.py - SASRec + Relative Position & Temporal Bias
+train_v7.py - SASRec + Relative Position & Time Bias
 
-HSTU's first idea, tried on the SASRec block. Adds a relative attention bias to v6: a learned
-number on each attention score, based on how far apart the query and key items are, in steps
-and in seconds. The layouts are HSTU's (sasrec/model/bias.py), and v6's absolute
-position embeddings stay, as in HSTU:
+HSTU's relative attention bias, tried on the SASRec block. Adds a learned number to each
+attention score in v6, read from how many steps back the key item is and how long before "now"
+it was rated. "Now" is the time a position predicts at: the next item's timestamp in training,
+the held-out item's at evaluation. The layouts are HSTU's (sasrec/model/bias.py), and v6's
+absolute position embeddings stay, as in HSTU:
     --rel-pos-bias   per-distance (default) or none
     --rel-time-bias  log128 (default) or none, for datasets without timestamps
     --no-abs-pos-emb drop v6's absolute positions and keep only the relative bias
-Turning one bias off shows which one does the work. The Scaling New Frontiers ablation
-(Table 3) finds the temporal bias matters more than the positional one.
+Turning one bias off shows which one does the work (CURRICULUM v7). Guo et al. (2024, Table 3)
+also find the time bias matters more than the position bias.
 
 v7 also moves the loss to sasrec/loss.py, the numerically stable logsumexp form, and adds the
 loss flags v9 uses, so SASRec can be trained HSTU's way too:
@@ -20,11 +21,11 @@ loss flags v9 uses, so SASRec can be trained HSTU's way too:
 Run: `uv run python train_v7.py --device cuda`
 
 References:
-    - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
+    - Kang & McAuley, ICDM 2018 (arxiv: 1808.09781) - SASRec architecture
     - Li, Wang & McAuley, WSDM 2020 (doi: 10.1145/3336191.3371786) - TiSASRec, time intervals in self-attention
-    - Raffel et al., 2020 (arxiv: 1910.10683) - T5 relative position bias
+    - Raffel et al., JMLR 2020 (arxiv: 1910.10683) - T5's bucketed bias layout, which tied with HSTU's (CURRICULUM v7)
     - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU relative attention bias (position + time)
-    - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers, temporal > positional (Table 3)
+    - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers: time bias matters more than position bias (Table 3)
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - Sampled Softmax loss
 """
 
@@ -48,6 +49,10 @@ DATASETS = ("ml-1m", "ml-20m")
 
 
 def main():
+    """Train v7 with the command-line settings, validate every --eval-every epochs, then report test
+    metrics once and run the demo. A split without validation or test items skips that step (data.py
+    --split), and re-running the same command resumes from the latest checkpoint.
+    """
     parser = argparse.ArgumentParser(description="nanoSASRec train v7")
     parser.add_argument("--dataset", type=str, default="ml-20m", choices=DATASETS, help="Dataset to use")
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
@@ -111,7 +116,7 @@ def main():
         type=str,
         default="user",
         choices=["user", "position"],
-        help="How negatives are drawn (sasrec/loss.py). user: one set per user, reused at every position, "
+        help="How negatives are drawn (sasrec/dataset.py). user: one set per user, reused at every position, "
         "skipping the user's history. position: a fresh set at every position from the whole catalog",
     )
     parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
@@ -208,6 +213,8 @@ def main():
     # create and setup Adam optimizer
     # betas=(0.9, 0.98) from Vaswani et al. (2017), PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
+    # an "epoch" is len(train_users) // batch_size batches of randomly drawn users: about one pass, not each
+    # user exactly once
     batches_per_epoch = len(train_users) // args.batch_size
     print("Estimate batches per epoch:", batches_per_epoch)
 
@@ -227,9 +234,9 @@ def main():
             # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
-            # Sampled input user sequences, causal preserving target positives, and, with --negatives user, one set of negatives per user
-            # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
-            # each row in batch_size is a sampled user
+            # One batch: each row is one sampled user. input_seq and pos_seq are (batch_size, max_len - 1);
+            # pos_seq is input_seq shifted by one, so column t holds the item position t should predict.
+            # With --negatives user, neg_seq is (batch_size, num_negs): one set of negatives per user.
             input_seq, pos_seq, neg_seq, timestamps = sample_batch(
                 user_train,
                 users=train_users,
@@ -243,7 +250,8 @@ def main():
             # Convert numpy int64 arrays to torch LongTensors
             input_seq = torch.as_tensor(input_seq).to(device)  # (batch_size, seq_len)
             pos_seq = torch.as_tensor(pos_seq).to(device)  # (batch_size, seq_len)
-            neg_seq = torch.as_tensor(neg_seq).to(device)  # (batch_size, num_negs)
+            # (batch_size, num_negs); it has 0 columns with --negatives position, which draws them below
+            neg_seq = torch.as_tensor(neg_seq).to(device)
             if timestamps is not None:
                 # (batch_size, seq_len + 1): each input's time, then the last target's. For every
                 # position, the next column is "now": the time of the item it predicts (bias.py)
@@ -255,6 +263,7 @@ def main():
             )  # (batch_size, seq_len, embedding_dim)
             # Negatives: one set per user from sample_batch, or a fresh set at every position
             if args.negatives == "position":
+                # (batch_size, seq_len, num_negs)
                 neg_seq = sample_negatives_per_position(pos_seq, num_items, args.num_negatives)
 
             # Calculate Sampled Softmax (SSM) loss, see sasrec/loss.py
@@ -271,7 +280,7 @@ def main():
             # Conduct backwards propagation and update parameters
             ssml.backward()
             optimizer.step()
-            # log current batch iteration loss value
+            # add this batch's loss to the epoch total
             epoch_loss += ssml.item()
 
         # log loss and periodically do evaluation

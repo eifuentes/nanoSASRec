@@ -1,4 +1,5 @@
-"""Tests that a resumed training run matches one that was never interrupted."""
+"""Tests that a resumed training run matches one that was never interrupted, and that a run never
+resumes a checkpoint it shouldn't."""
 
 import argparse
 import random
@@ -10,6 +11,7 @@ import numpy as np
 import pytest
 import torch
 
+import train_v4
 from sasrec import checkpoint
 
 REPO = Path(__file__).resolve().parent.parent
@@ -87,6 +89,22 @@ def test_resume_refuses_a_checkpoint_with_an_argument_the_script_no_longer_has(t
         checkpoint.resume(str(tmp_path), model, optimizer, new.parse_args([]))
 
 
+def test_v4s_own_resume_refuses_changed_and_removed_arguments(tmp_path):
+    # train_v4.py keeps its own copy of the two checks above
+    old, new, older = _parser(), _parser(), _parser()
+    new.set_defaults(num_negatives=256)
+    older.add_argument("--time-bias-from", type=str, default="own")
+    model = torch.nn.Linear(2, 2)
+    optimizer = torch.optim.Adam(model.parameters())
+    train_v4.save_checkpoint(str(tmp_path / "a"), 1, model, optimizer, old.parse_args([]))
+    with pytest.raises(ValueError, match="num_negatives: 128 -> 256"):
+        train_v4.resume_checkpoint(str(tmp_path / "a"), model, optimizer, new.parse_args([]))
+    assert train_v4.resume_checkpoint(str(tmp_path / "a"), model, optimizer, old.parse_args([])) == 1
+    train_v4.save_checkpoint(str(tmp_path / "b"), 1, model, optimizer, older.parse_args([]))
+    with pytest.raises(ValueError, match="time_bias_from: 'own' -> no longer an argument"):
+        train_v4.resume_checkpoint(str(tmp_path / "b"), model, optimizer, old.parse_args([]))
+
+
 def test_resume_ignores_checkpoints_past_the_requested_epochs(tmp_path):
     # The run name leaves out --epochs, so a 3-epoch run shares its directory with a longer run
     # of the same command. It must not load that run's later checkpoints and report them as its own.
@@ -161,11 +179,18 @@ def test_a_shorter_rerun_reports_its_own_epoch(script, tiny_data_dir, tmp_path, 
     assert "epoch_0001.pt (1 epochs completed)" in out and "[Epochs 1] Test metrics" in out
 
 
-def _forget_weights_version(checkpoint_dir):
-    """Rewrite a run's checkpoints the way 0.5.0 and earlier saved them, with no weights version."""
+def _forget_weights_version(checkpoint_dir, **saved_args):
+    """Rewrite a run's checkpoints the way 0.5.0 saved them: with no weights version, and for
+    train_v8.py with its --init flag, which 1.0.0 removed. saved_args changes or adds saved
+    arguments; None removes one.
+    """
     for path in Path(checkpoint_dir).glob("*/epoch_*.pt"):
         state = torch.load(path, weights_only=False)
         del state["weights_version"]
+        if path.parent.name.startswith("train_v8-"):
+            state["args"]["init"] = "hstu"  # 0.5.0's default
+        for name, value in saved_args.items():
+            state["args"].pop(name) if value is None else state["args"].update({name: value})
         torch.save(state, path)
 
 
@@ -190,10 +215,32 @@ def test_v8_on_resume_a_checkpoint_from_before_weights_versions(script, tiny_dat
     assert "(1 epochs completed)" in capsys.readouterr().out
 
 
+def test_v8_refuses_a_checkpoint_trained_with_the_init_it_no_longer_has(tiny_data_dir, tmp_path, monkeypatch):
+    # 0.5.0's train_v8.py had --init. A run saved with its default, HSTU's init, is the run today's
+    # code makes (the test above). One saved with --init sasrec started from weights this code can't draw.
+    _train("train_v8.py", tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
+    _forget_weights_version(tmp_path / "ckpt", init="sasrec")
+    with pytest.raises(ValueError, match="init: 'sasrec' -> no longer an argument"):
+        _train("train_v8.py", tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
+
+
+@pytest.mark.parametrize("script", ["train_v8.py", "train_v9.py", "train_v11.py"])
+def test_v8_on_refuse_a_checkpoint_from_before_0_5_0(script, tiny_data_dir, tmp_path, monkeypatch):
+    # Before 0.5.0, HSTU measured its time gaps from each position's own item, and checkpoints recorded
+    # no version then either. Those scripts had no --min-train-items, which is how such a run is told
+    # from a 0.5.0 one.
+    _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
+    _forget_weights_version(tmp_path / "ckpt", min_train_items=None)
+    with pytest.raises(ValueError, match="weights version 0.4.0 or earlier, and this model's weights last changed"):
+        _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
+
+
 def test_deterministic_flag_resumes_the_same_run(tiny_data_dir, tmp_path, monkeypatch, capsys):
     # --deterministic only fixes the GPU's summation order, so a run started without it
     # can be resumed with it: same run directory, and on CPU the same weights.
-    monkeypatch.delenv("CUBLAS_WORKSPACE_CONFIG", raising=False)  # undone after the test
+    # --deterministic sets this variable for cuBLAS; monkeypatch puts back whatever it held before the test
+    monkeypatch.setenv("CUBLAS_WORKSPACE_CONFIG", "")
+    monkeypatch.delenv("CUBLAS_WORKSPACE_CONFIG")
     straight = _train("train_v7.py", tiny_data_dir, tmp_path / "straight", 2, 2, monkeypatch)
     _train("train_v7.py", tiny_data_dir, tmp_path / "resumed", 1, 1, monkeypatch)
     capsys.readouterr()

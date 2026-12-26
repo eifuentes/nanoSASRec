@@ -43,6 +43,8 @@ echo "[Step 0] Preprocessing $DATASET..."
 uv run python -u data.py --dataset "$DATASET"
 
 # Run train_v4.py once. $1 names the log file; the remaining arguments are extra flags.
+# tee -a appends: run again after an interruption, each run resumes from its last checkpoint
+# (a finished one only prints its test metrics), and the earlier epochs stay in the log.
 run() {
     local NAME="$1"; shift
     local LOG_FILE="$LOG_DIR/${DATASET}_${NAME}.log"
@@ -61,7 +63,7 @@ run() {
         --num-negatives "$NUM_NEGATIVES" \
         --seed "$SEED" \
         "$@" \
-        2>&1 | tee "$LOG_FILE"
+        2>&1 | tee -a "$LOG_FILE"
 }
 
 # Step 1: which wire collapses the authors' block. The run directory ignores --epochs, so

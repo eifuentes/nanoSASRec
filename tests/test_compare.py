@@ -78,11 +78,14 @@ def test_compare_reproduces_each_runs_own_test_metrics(a, b, tiny_data_dir, tmp_
     assert float(printed["HR"][2]) == pytest.approx(100 * (hr_a - hr_b), abs=0.011)
 
 
-def _forget_weights_version(run_dir):
-    """Rewrite a run's checkpoints the way 0.5.0 and earlier saved them, with no weights version."""
+def _forget_weights_version(run_dir, **saved_args):
+    """Rewrite a run's checkpoints the way 0.5.0 saved them, with no weights version. saved_args changes
+    or adds saved arguments; None removes one."""
     for path in run_dir.glob("epoch_*.pt"):
         state = torch.load(path, weights_only=False)
         del state["weights_version"]
+        for name, value in saved_args.items():
+            state["args"].pop(name) if value is None else state["args"].update({name: value})
         torch.save(state, path)
 
 
@@ -102,3 +105,42 @@ def test_compare_refuses_a_run_saved_under_another_version_of_its_model(tiny_dat
     monkeypatch.setattr(sys, "argv", argv + [str(old_v7), str(old_v9)])
     with pytest.raises(ValueError, match="weights version 0.5.0, and this model's weights last changed in 1.0.0"):
         runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
+
+
+@pytest.mark.parametrize(
+    "saved_args, message",
+    [
+        # 0.5.0's train_v8.py --init sasrec: weights this code can't draw, under arguments it would accept
+        (dict(init="sasrec"), "an argument this code no longer has \\(init: 'sasrec'\\)"),
+        # before 0.5.0 (no --min-train-items yet), HSTU measured its time gaps another way
+        (
+            dict(min_train_items=None),
+            "weights version 0.4.0 or earlier, and this model's weights last changed in 0.5.0",
+        ),
+    ],
+    ids=["init-sasrec", "before-0.5.0"],
+)
+def test_compare_refuses_an_hstu_run_this_code_would_score_wrong(
+    saved_args, message, tiny_data_dir, tmp_path, monkeypatch, capsys
+):
+    old_v8, _, _ = train("train_v8.py", [], tiny_data_dir, tmp_path / "a", monkeypatch, capsys)
+    new_v9, _, _ = train("train_v9.py", [], tiny_data_dir, tmp_path / "b", monkeypatch, capsys)
+    _forget_weights_version(old_v8, **saved_args)
+    argv = ["compare.py", str(old_v8), str(new_v9), "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(ValueError, match=message):
+        runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
+
+
+def test_compare_scores_each_runs_last_checkpoint(tiny_data_dir, tmp_path, monkeypatch, capsys):
+    # a run saves a checkpoint every few epochs; the table reports the last one, as training does
+    run_a, _, _ = train("train_v8.py", ["--checkpoint-every", "1"], tiny_data_dir, tmp_path / "a", monkeypatch, capsys)
+    run_b, _, _ = train("train_v9.py", ["--checkpoint-every", "1"], tiny_data_dir, tmp_path / "b", monkeypatch, capsys)
+    assert sorted(p.name for p in run_a.glob("*.pt")) == ["epoch_0001.pt", "epoch_0002.pt"]
+    argv = ["compare.py", str(run_a), str(run_b), "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)]
+    monkeypatch.setattr(sys, "argv", argv)
+    runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
+    out = capsys.readouterr().out
+    assert (
+        f"Loaded {run_a / 'epoch_0002.pt'} (2 epochs)" in out and f"Loaded {run_b / 'epoch_0002.pt'} (2 epochs)" in out
+    )

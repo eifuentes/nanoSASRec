@@ -12,7 +12,8 @@ are lost.
 A checkpoint holds the model, the optimizer, and the state of every random
 number generator training draws from (Python for user sampling, NumPy for
 per-user negatives, torch for init, dropout and per-position negatives). Restoring all of them makes a
-resumed run produce the same weights as one that was never interrupted.
+resumed run pick up exactly where it stopped. On CPU it then produces the same weights as a run that was
+never interrupted; on a GPU the last bits can differ (DETAILS.md, "When a resumed run matches exactly").
 
 A run's name doesn't change when the code does, so two checks stop a run from continuing a
 checkpoint that older code wrote under the same name: the saved arguments must match the current
@@ -38,10 +39,24 @@ from sasrec import get_git_sha
 # The weights version of a checkpoint that records none: 0.5.0 was the last release whose
 # checkpoints didn't. HSTU's weights haven't changed since, so its 0.5.0 runs still load.
 UNVERSIONED = "0.5.0"
+# Releases before 0.5.0 recorded no version either, and their models computed something else (HSTU
+# measured its time gaps from each position's own item). Their scripts had no --min-train-items,
+# which every v6+ script gained in 0.5.0, so its absence from the saved arguments marks them.
+BEFORE_UNVERSIONED = "0.4.0 or earlier"
+
+# Arguments an earlier release had and this one removed, each with the one value this code still
+# computes. A checkpoint saved with that value is the same run as today's; with any other value it
+# is a model this code can't build.
+REMOVED_ARGS = {
+    # train_v8.py --init, removed in 1.0.0: HSTU's own init is the only one left
+    "init": "hstu",
+}
 
 # Arguments that don't change the weights a run produces, so they are left out of
 # the run name. Leaving out --epochs means a finished run can be extended by
-# re-running it with a larger --epochs (the learning rate is constant).
+# re-running it with a larger --epochs (the learning rate is constant). --data-dir says
+# where the data is, not what it is: a run on another copy of a dataset under the same
+# name needs its own --checkpoint-dir, or it resumes the first copy's checkpoints.
 ARGS_EXCLUDED_FROM_RUN_HASH = (
     "data_dir",
     "device",
@@ -125,7 +140,7 @@ def resume(
     With `args`, first check that the checkpoint was written with the same arguments. The
     run name leaves out arguments at their defaults, so a run written before a default
     changed has the same name as a new run with the new default; this stops it resuming.
-    A checkpoint saved under another version of the model's code is refused too.
+    A checkpoint saved under another weights_version is refused too (check_weights_version).
     """
     paths = sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True)
     if args is not None:
@@ -158,15 +173,17 @@ def _epoch_of(path: str) -> int:
 
 
 def check_weights_version(path: str, state: dict, model: torch.nn.Module):
-    """Raise if the checkpoint `state`, read from `path`, was saved under another version of the model's code.
+    """Raise if the checkpoint `state`, read from `path`, was saved under another weights_version than the model's.
 
     A model's weights_version names the release in which a code change last made saved weights
     compute something else, or start from another init (sasrec/model/sasrec.py). Neither the run
     name nor the saved arguments change with the code, so without this check a checkpoint from
     before that release would be resumed, or scored by compare.py, without error. A checkpoint
-    with no version counts as UNVERSIONED.
+    with no version counts as UNVERSIONED, or as older when its arguments show it is (BEFORE_UNVERSIONED).
     """
-    saved = state.get("weights_version", UNVERSIONED)
+    saved = state.get("weights_version")
+    if saved is None:
+        saved = UNVERSIONED if "min_train_items" in state.get("args", {}) else BEFORE_UNVERSIONED
     current = getattr(model, "weights_version", UNVERSIONED)
     if saved != current:
         raise ValueError(
@@ -176,18 +193,38 @@ def check_weights_version(path: str, state: dict, model: torch.nn.Module):
         )
 
 
+def check_removed_args(path: str, saved: dict):
+    """Raise if `path` was saved with a removed argument (REMOVED_ARGS) at a value this code can't build.
+
+    resume() catches this by comparing the saved arguments with the script's own. compare.py has no
+    script arguments to compare with, so it calls this.
+    """
+    stale = {k: saved[k] for k in REMOVED_ARGS if k in saved and saved[k] != REMOVED_ARGS[k]}
+    if stale:
+        details = ", ".join(f"{k}: {v!r}" for k, v in sorted(stale.items()))
+        raise ValueError(
+            f"{path} was saved with an argument this code no longer has ({details}), so its weights belong to "
+            "a model this code can't build. Check out the code that trained it."
+        )
+
+
 def _check_same_args(path: str, saved: dict, current: dict):
     """Raise if `path` was saved with arguments that change the weights and differ from the current ones.
 
     That covers an argument whose value changed and one the script no longer has: a checkpoint
     from an older version of the code may have trained a different model under the same run name.
+    A removed argument is fine when it was saved with the value this code still computes (REMOVED_ARGS).
     """
     changed = {
         k: (saved[k], current[k])
         for k in saved.keys() & current.keys()
         if k not in ARGS_EXCLUDED_FROM_RUN_HASH and saved[k] != current[k]
     }
-    removed = sorted(k for k in saved.keys() - current.keys() if k not in ARGS_EXCLUDED_FROM_RUN_HASH)
+    removed = sorted(
+        k
+        for k in saved.keys() - current.keys()
+        if k not in ARGS_EXCLUDED_FROM_RUN_HASH and not (k in REMOVED_ARGS and saved[k] == REMOVED_ARGS[k])
+    )
     if changed or removed:
         details = [f"{k}: {old!r} -> {new!r}" for k, (old, new) in sorted(changed.items())]
         details += [f"{k}: {saved[k]!r} -> no longer an argument" for k in removed]

@@ -2,7 +2,7 @@
 # sweep.sh - Launch the runs behind the README's results table and CURRICULUM's results tables on Modal
 # (ML-20M, and v4 on ML-1M). Older ablations that cite their own commit, v1-v3 and the v11 appendix aren't here.
 #
-# Usage: bash sweep.sh                # launch every run, each from scratch
+# Usage: bash sweep.sh                # launch every run
 #        bash sweep.sh --new          # only v4-v7, whose init changed in 1.0.0; v8-v10 carry over from v0.5.0
 #        bash sweep.sh --dry-run      # print the numbered list instead of launching
 #        bash sweep.sh --from 2       # start at run 2 (1-based), e.g. after launching run 1 by hand as a warm-up
@@ -17,7 +17,9 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --new) NEW_ONLY=true; shift ;;
         --dry-run) DRY_RUN=true; shift ;;
-        --from) START=$(( ${2:?--from needs a run number} - 1 )); shift 2 ;;
+        --from)
+            [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || { echo "--from needs a run number, 1 or more" >&2; exit 1; }
+            START=$(( $2 - 1 )); shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 1 ;;
     esac
 done
@@ -77,7 +79,9 @@ NEW=(
 # Carried over from v0.5.0, seed 42 unless noted. v8-v10 run HSTU's layer, which starts and trains
 # exactly as it did in v0.5.0, so these weren't rerun for 1.0.0: their results come from the v0.5.0
 # runs, whose checkpoints are in checkpoints/0.5.0. Seeds 45 and 46 of v9 are new in 1.0.0, for the
-# mean of 5 seeds, and are in checkpoints/1.0.0. Launched from here, they all train again from scratch.
+# mean of 5 seeds, and are in checkpoints/1.0.0. Launched from here, every run in this file trains
+# from scratch into checkpoints/1.0.0, unless that folder already holds a run of the same command:
+# then it resumes it, and a finished one only loads its last checkpoint and scores it.
 CARRIED=(
     # v10: HSTU at 16 and 4 blocks
     "python -u train_v9.py --dataset ml-20m --blocks 16 $CKPT"

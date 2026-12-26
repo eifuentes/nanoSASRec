@@ -33,7 +33,8 @@ echo ""
 echo "[Step 0] Preprocessing $DATASET..."
 uv run python -u data.py --dataset "$DATASET"
 
-# Step 1: depth scaling. Everything else is train_v9.py's defaults.
+# Step 1: depth scaling. Everything else is train_v9.py's defaults. tee -a appends: run again after
+# an interruption, each run resumes from its last checkpoint, and the earlier epochs stay in the log.
 for BLOCKS in 4 8 16; do
     LOG_FILE="$LOG_DIR/${DATASET}_blocks${BLOCKS}.log"
     echo ""
@@ -48,7 +49,7 @@ for BLOCKS in 4 8 16; do
         --epochs "$EPOCHS" \
         --eval-every "$EVAL_EVERY" \
         --seed "$SEED" \
-        2>&1 | tee "$LOG_FILE"
+        2>&1 | tee -a "$LOG_FILE"
 done
 
 echo ""

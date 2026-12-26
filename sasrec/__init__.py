@@ -71,11 +71,16 @@ def get_git_sha() -> str:
     try:
         import subprocess
 
-        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5)
+        # run git in this file's folder, so the commit is this repository's wherever the script is launched from
+        here = os.path.dirname(os.path.abspath(__file__))
+        sha = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5, cwd=here
+        )
         if sha.returncode != 0:
             return "unknown"
         # exit code 1 means tracked files differ from HEAD (new, untracked files don't count)
-        dirty = subprocess.run(["git", "diff", "--quiet", "HEAD"], capture_output=True, timeout=5).returncode == 1
+        diff = subprocess.run(["git", "diff", "--quiet", "HEAD"], capture_output=True, timeout=5, cwd=here)
+        dirty = diff.returncode == 1
         return sha.stdout.strip() + ("-dirty" if dirty else "")
     except Exception:
         return "unknown"

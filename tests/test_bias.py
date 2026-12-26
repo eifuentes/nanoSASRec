@@ -132,3 +132,18 @@ def test_now_ts_reaches_only_the_last_position_and_later_items_stay_hidden(model
         changed = items.clone()
         changed[:, -1] = items[:, -1] % 30 + 1
         assert torch.allclose(out[:, :-1], m(changed, ts)[:, :-1], atol=1e-6)
+
+
+def test_each_model_builds_its_own_bias_layout():
+    # v7 (SASRec): one bias for the whole model, with a value per head. v8+ (HSTU): one bias per
+    # layer, shared by that layer's heads.
+    size = dict(dropout_rate=0.0, embedding_dim=16, num_blocks=3, num_heads=2)
+    sasrec = SASRec(30, 9, **size, rel_pos_bias="per-distance", rel_time_bias="log128")
+    assert sasrec.relative_bias.position_table.weight.shape == (8, 2)  # 8 distances x 2 heads
+    assert sasrec.relative_bias.time_table.weight.shape == (129, 2)
+    assert sum(isinstance(m, RelativeAttentionBias) for m in sasrec.modules()) == 1
+    hstu = HSTU(30, 9, **size)
+    biases = [layer.relative_bias for layer in hstu.hstu_layers]
+    assert len({id(bias) for bias in biases}) == 3  # a separate one in every layer
+    assert all(bias.position_table.weight.shape == (8, 1) for bias in biases)
+    assert all(bias.time_table.weight.shape == (129, 1) for bias in biases)

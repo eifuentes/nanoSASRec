@@ -50,8 +50,10 @@ class SelfAttention(nn.Module):
     """Multi-head scaled dot-product self-attention, with an optional relative bias on the scores.
 
     Every position asks a question (query), advertises what it holds (key) and carries content
-    (value). softmax(Q Kᵀ / sqrt(head_dim) + bias) decides how much of each earlier position's
-    value each position takes in. Each head does this in its own head_dim-sized slice.
+    (value). softmax(Q Kᵀ / sqrt(head_dim) + bias) decides how much of its own and each earlier
+    position's value each position takes in. Each head does this in its own head_dim-sized slice
+    of embedding_dim, which must divide by num_heads. Dropout on the attention weights hides a
+    random share of them at each training step.
 
     The mask says what each position may not attend to: later positions, and padding.
     SASRec.forward builds it and explains why.
@@ -67,7 +69,7 @@ class SelfAttention(nn.Module):
         # setup the attention projections. No biases: the SASRec paper's Eq. 3 has none here, and its Eq. 4 gives
         # the feed-forward layers theirs. (The SASRec authors' code has them here too, TensorFlow's default.)
         # out_proj is the Transformer's output projection (Vaswani et al. 2017), which mixes the heads back
-        # together. The paper and the authors' code don't have one (CURRICULUM, Differences).
+        # together. The SASRec paper and the SASRec authors' code have none (CURRICULUM, Differences).
         self.query_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.key_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.value_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
@@ -79,13 +81,13 @@ class SelfAttention(nn.Module):
         """Scaled Dot-Product Self-Attention.
 
         Args:
-            x (torch.Tensor): input tensor of size(batch_size, seq_len, embedding_dim)
-            mask (torch.Tensor): boolean tensor of size(batch_size, 1, seq_len, seq_len), True where a
+            x (torch.Tensor): input tensor of shape (batch_size, seq_len, embedding_dim)
+            mask (torch.Tensor): boolean tensor of shape (batch_size, 1, seq_len, seq_len), True where a
                 position (row) may not attend to another (column). Built in SASRec.forward.
             bias (torch.Tensor, optional): relative bias, (1 or batch_size, num_heads, seq_len, seq_len)
 
         Returns:
-            torch.Tensor: attended input tensor of size(batch_size, seq_len, embedding_dim)
+            torch.Tensor: attended input tensor of shape (batch_size, seq_len, embedding_dim)
         """
         # input tensor x is of shape (batch_size, seq_len, embedding_dim)
         batch_size, seq_len, embedding_dim = x.size()
@@ -122,13 +124,10 @@ class SelfAttention(nn.Module):
         # NOTE: sqrt is used to keep values not too extreme for softmax, preventing saturation
         attn_scores = torch.matmul(query, key) / math.sqrt(head_dim)  # (batch_size, num_heads, seq_len, seq_len)
 
-        # optionally add relative position and/or temporal bias to attention scores.
-        # unlike absolute position embeddings (added to item embeddings before attention),
-        # this injects position information directly into the attention score matrix.
-        # this keeps content signal (Q·K similarity) separate from position signal,
-        # letting the model independently learn "how similar are these items" and
-        # "how far apart are they in the sequence."
-        # (Raffel et al. 2020 - T5, Zhai et al. 2024 - HSTU)
+        # add the relative bias (bias.py): one learned number for each (query, key) pair, read from
+        # how many steps back the key is and how long before the query's "now" it was rated. The
+        # absolute position embeddings are added to the items before attention; this is added to the
+        # score itself, so it doesn't depend on which items the two positions hold (Zhai et al. 2024).
         if bias is not None:
             attn_scores = attn_scores + bias
 
@@ -140,7 +139,8 @@ class SelfAttention(nn.Module):
         # softmax converts raw attention scores to be a normalized probability distribution over all positions
         # it normalizes across the "key" dimension so each "query" position's attention weight sums to 1
         attn_weights = torch.softmax(attn_scores, dim=-1)  # (batch_size, num_heads, seq_len, seq_len)
-        # apply dropout to further regularize attention task
+        # dropout on the attention weights: at each training step a position loses a random share of what it
+        # attends to
         attn_weights = self.attn_dropout(attn_weights)
 
         # Given the attention weights, does a weighted combination of each position's "value" representation
@@ -210,11 +210,11 @@ class AttentionBlock(nn.Module):
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor, bias: Optional[torch.Tensor] = None) -> torch.Tensor:
         """x: (batch_size, seq_len, embedding_dim) -> the same shape. mask and bias as in SelfAttention."""
-        # forward attention (with relative position and/or temporal bias if provided)
+        # attention, with the relative position and time bias if there is one
         y = self.norm_attn(x)
         y = self.attn(y, mask=mask, bias=bias)
-        # dropout on the attention sublayer's output (the dropout on the attention weights, new in
-        # v4, is inside SelfAttention)
+        # dropout on the attention sublayer's output (the dropout on the attention weights is inside
+        # SelfAttention)
         y = self.dropout_attn(y)
         # residual connection: add original input back so gradients
         # can flow without having to go through attention
@@ -337,7 +337,7 @@ class SASRec(nn.Module):
                 has item 0 in front as padding, e.g. [0, 0, 41, 7]
             timestamps: (batch_size, seq_len + 1) for the time bias, in seconds: each item's
                 timestamp, then now_ts, the time the last position predicts at (bias.py, time_gaps).
-                Padding positions hold a filler 0, which is never read
+                Padding positions hold a filler 0, which no output depends on
 
         Returns:
             (batch_size, seq_len, embedding_dim): at each position, the model's guess at the next
@@ -380,8 +380,8 @@ class SASRec(nn.Module):
             time_buckets = None
             if self.rel_time_bias != "none":
                 assert timestamps.size(1) == seq_len + 1, "timestamps needs each item's time, then now_ts"
-                # A padding position's timestamp is a filler 0, so its gaps mean nothing. They are never
-                # used: no item attends to padding (the mask below).
+                # A padding position's timestamp is a filler 0, so its gaps mean nothing. No output
+                # depends on them: no item attends to padding (the mask below; bias.py, time_gaps).
                 time_buckets = bucket_time(time_gaps(timestamps), self.rel_time_bias)  # (batch_size, seq_len, seq_len)
             bias = self.relative_bias(seq_len, time_buckets)
 

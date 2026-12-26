@@ -2,7 +2,7 @@
 
 A walkthrough of v1 to v10, plus an appendix on Dense All Action (v11), an earlier experiment kept for context. Each version builds on the one before. Each has a **Run** command that reproduces it and a **Takeaway**: what changed, the results, and what we learned. v1-v3 also show the full training output. v1-v4 train on MovieLens 1M and run on a laptop; v5-v10 train on MovieLens 20M on one GPU. Set `--device` to `cpu`, `mps` or `cuda` for your hardware.
 
-Results name the commit they ran at. The ones from before v0.4.0 (`9bb88c6`, `227780d`, `eae5178` and a few more) are commits of the pull request that became v0.4.0; `git fetch origin pull/44/head` makes them available. `45e097d`, `da1f647`, `bbb330d` and `06cf12e` are commits of the pull request that became v0.5.0 (`git fetch origin pull/52/head`). v1-v3 got their init at `45e097d` and train the same way in v0.5.0 itself.
+Results name the commit they ran at. The main results of v1-v7 ran at `2597319`, the commit tagged `v1.0.0-rc.1`, which has the same code as v1.0.0. Older ones are kept where they still teach something, with their own commit. The ones from before v0.4.0 (`9bb88c6`, `227780d`, `eae5178` and a few more) are commits of the pull request that became v0.4.0; `git fetch origin pull/44/head` makes them available. `45e097d`, `da1f647`, `bbb330d` and `06cf12e` are commits of the pull request that became v0.5.0 (`git fetch origin pull/52/head`). v8-v10's own results ran at `b910df8`, in v0.5.0; HSTU's layer computes the same thing in v1.0.0, and its checkpoints from then still score to the same numbers.
 
 ## Terms
 
@@ -18,7 +18,7 @@ Results name the commit they ran at. The ones from before v0.4.0 (`9bb88c6`, `22
 - **`now_ts`**: the time a prediction is made, which the time bias measures its gaps back from. The next item's timestamp in training, the time of the request when serving (v7).
 - **Negatives per user / per position**: one random set of wrong items shared by every position of a user's sequence, or a fresh set at every position (v9).
 - **L2 normalization and temperature**: scaling the output and item embeddings to length 1, so scores are cosine similarities, then dividing scores by a small number (the temperature) to sharpen the softmax (v9).
-- **Point**: 0.01 of HR@10 or NDCG@10, so 0.3656 against 0.3247 is 4.1 points.
+- **Point**: 0.01 of HR@10 or NDCG@10, so 0.3595 against 0.3213 is 3.8 points.
 - **Full-catalog vs sampled evaluation**: ranking the held-out item against every item, or against 100 random ones (see Reading the Metrics).
 - **A10**: the 24 GB NVIDIA GPU used for the ML-20M runs, 16 blocks included.
 
@@ -27,13 +27,14 @@ Results name the commit they ran at. The ones from before v0.4.0 (`9bb88c6`, `22
 Here are known differences from the code the SASRec authors released with their paper ("the authors' code" below) and, for later versions, from the papers they follow.
 
 - **Pre-LN block wiring**, `x + sublayer(LayerNorm(x))`. This is the formula in the SASRec paper (Section III-C), but the authors' released code wires it differently, and the difference decides whether depth works (v4 and v5). Pre-LN gradients are well-behaved from the start of training (Xiong et al. ICML 2020), and HSTU and PinnerFormer use it.
-- **Weight initialization.** v1-v3 start the way the authors' code does: Glorot (Xavier) uniform for every weight, with the item embeddings multiplied by sqrt(d) going in. The paper doesn't describe an init, and PyTorch's defaults cost v1 more than 8 points of HR@10 (v1). v8+ use HSTU's (std 0.02, item embeddings scaled by sqrt(d)). v4-v7 follow neither: every weight comes from a normal with `std=1/sqrt(d)`, and the item embeddings aren't scaled. That is Glorot's std for the attention and feed-forward weights, but larger embedding tables. The Transformer's code starts its embeddings at that std too, but multiplies them by sqrt(d) going in (Vaswani et al. 2017, Section 3.4), as SASRec's authors and HSTU do, so v4-v7's init matches none of the three. On ML-1M the two inits score the same (v4). On ML-20M, v7 started from the authors' init ends 0.5 points of HR@10 behind v7 as written, beyond the noise between two single runs ([DETAILS](DETAILS.md#v7-with-the-sasrec-authors-init)). So v4-v7's init doesn't hold them back. But it is an inconsistency, and it matters when SASRec's block is compared with HSTU's on v7's loss: half a point is most of v7's lead over v8. Under v9's recipe the two inits tie, so the lead in v9 doesn't depend on it. In 1.0, v4-v7's embeddings will start the way HSTU's do, sqrt(d) scale included, and their linear layers the way v1-v3's do ([the issue](https://github.com/eifuentes/nanoSASRec/issues/53)).
+- **Weight initialization.** v1-v3 start the way the authors' code does: Glorot (Xavier) uniform for every weight, with the item embeddings multiplied by sqrt(d) going in. The paper doesn't describe an init, and PyTorch's defaults cost v1 more than 8 points of HR@10 (v1). From v4 on, the embedding tables start the way HSTU's do: the item embeddings from a normal with std 0.02, still multiplied by sqrt(d) going in, so SASRec (v4-v7) and HSTU (v8+) start their inputs alike. v4-v7's linear layers keep v1-v3's Glorot uniform (v4).
+- **Smaller details in v1.** v1 reads each user's last 199 items, where the authors' code reads 200. It draws distinct users for a batch and distinct negatives within a sequence, where that code draws both with replacement. Its LayerNorms use PyTorch's epsilon, 1e-5, against 1e-8. The 100 sampled evaluation items leave out the held-out item and, at test, the validation item too. An item that ties the held-out item's score counts as ranked above it. And it trains 200 epochs, against 201. None of these is expected to move the results, and v1 lands within a point of the paper (v1).
 - **Reversed positional embeddings.** The original counts positions forward; v4-v7 count backward from the prediction, after Huang (2025, arxiv: 2504.09596). Because every sequence is left-padded to the same length, the two orders are the same table with its rows relabeled (v4). v8+ count forward from each user's oldest item, as HSTU does, which is a different numbering for every user with fewer than 199 items.
 - **Biases and the output projection.** v1-v7 put a bias where the papers' equations write one: in both feed-forward layers, and on none of the attention projections (the Transformer's equations and SASRec's agree). The authors' code and most PyTorch versions also add one on the query, key and value projections, their frameworks' default. v1-v7 also have the Transformer's output projection after attention, which SASRec's one-head equation and the authors' code don't. From v5 on it combines the 8 heads; in v1-v4, with one head, it is redundant. On ML-1M the four layouts score within a point of each other. v8+ follow the setup behind HSTU's ML-20M numbers, with no bias on the projection that makes U, V, Q and K, though the HSTU paper's equation writes one. Adding it ties on ML-20M. So no version has a bias on the projections that feed attention: Q, K and V, or HSTU's U, V, Q and K. [DETAILS](DETAILS.md#biases-and-the-output-projection-in-attention) has both tests.
 - **Dropout.** v1-v3 apply dropout where the paper's formula does: on the embeddings and on each sublayer's output. The authors' code puts it on the attention weights and after each of the two feed-forward layers, and none on the attention output. v4+ add dropout on the attention weights (v4).
 - **Negatives.** v1 trains with one negative for each positive, as its paper does. v2 to v10 all train with 256, whatever their own papers used (3,000 in v2's, 128 in HSTU's), so no step from one version to the next also changes the number of negatives (v2).
 
-Most of these are intentional choices. The exception is v4-v7's initialization, an inconsistency set to change in 1.0.
+All of these are intentional choices.
 
 ## Reading the Metrics
 
@@ -64,7 +65,7 @@ Test         reads A B C D E   ranks F against the catalog
 
 In training, each position predicts the next item. E is never a training target, but it is part of the history the model reads at test time. Items the user has already seen are left out of the ranking.
 
-**Validation metrics (during training):** HR@10 and NDCG@10 on the second-to-last item of each user. v1-v3 rank it against 100 sampled negatives, which is fast but inflates the numbers: ranking 1 item out of 101 is much easier than 1 out of 26,744, and sampled metrics can even change which of two models looks better (Krichene & Rendle, KDD 2020). v4+ validate on the full catalog, the same way as test. On ML-20M, validation HR@10 runs 3.3 to 3.8 points above test, probably because the test item is one step further from the training data. The gap is steady across versions, so validation is a trustworthy guide for picking models and checkpoints.
+**Validation metrics (during training):** HR@10 and NDCG@10 on the second-to-last item of each user. v1-v3 rank it against 100 sampled negatives, which is fast but inflates the numbers: ranking 1 item out of 101 is much easier than 1 out of 26,744, and sampled metrics can even change which of two models looks better (Krichene & Rendle, KDD 2020). v4+ validate on the full catalog, the same way as test. On ML-20M, validation HR@10 runs 3 to 4 points above test, probably because the test item is one step further from the training data. The gap is steady across versions, so validation is a trustworthy guide for picking models and checkpoints.
 
 **Test metrics (final benchmark):** HR@10 and NDCG@10 on the last item of each user, given everything before it, ranked against every item in the catalog except those already in the user's history: 3,416 items for ML-1M and 26,744 for ML-20M. This is the number to compare with published papers ([BENCHMARKS](BENCHMARKS.md#how-these-compare-with-published-results) lists what still differs). v1-v3 report sampled eval, the SASRec paper's protocol, so v1 can be checked against the paper; v4 also scores their models on the full catalog.
 
@@ -80,9 +81,9 @@ In training, each position predicts the next item. E is never a training target,
 4. **Training noise** comes from extra seeds of one config: the standard deviation (std) of its HR@10 across seeds (`--seed-std`). Each table row is one run, so a gap between two rows carries the seed noise of both, √2 times that std.
 5. We treat the two noises as independent, so their variances add: std of the gap = √(standard error² + 2 x seed std²). A run is ahead when the gap is more than 2 of those, about a 95% interval. Otherwise we call it a tie.
 
-On ML-20M, test-set noise on a gap is about 0.09 points of HR@10 (138,493 users). Over seeds 42-44 of two configs at 8 blocks, v9 and v7 + v9's recipe, the seed std is 0.08 points of HR@10 (the two configs agree) and about the same for NDCG@10, validation and test pooled; we use it for every config. Together, a gap between two single runs counts when it is more than about 0.3 points of HR@10 or 0.25 of NDCG@10. With k seeds of each config, compare their means: the seed term shrinks to 2 x seed std² / k, which for 3 seeds puts the bar at about 0.22 points of HR@10 and 0.16 of NDCG@10.
+On ML-20M, test-set noise on a gap is about 0.09 points of HR@10 (138,493 users). Over seeds 42-46 of two configs at 8 blocks, v9 and v7 + v9's recipe, the seed std is 0.08 points of HR@10 and NDCG@10, validation and test pooled; we use it for every config. Together, a gap between two single runs counts when it is more than about 0.3 points of HR@10 or 0.25 of NDCG@10. With k seeds of each config, compare their means: the seed term shrinks to 2 x seed std² / k, which for 5 seeds puts the bar at about 0.21 points of HR@10 and 0.14 of NDCG@10. The test-set term doesn't shrink, because every seed is scored on the same users.
 
-Design decisions are judged on validation. Test only describes the gaps a table reports; nothing is picked on it. Two caveats: a seed std from 3 seeds is a rough estimate (the true one could be half or several times as large), and across the dozen or so comparisons in these docs, one could come out "ahead" by chance at 95%. The paired test and its bootstrap check are standard in retrieval and recommendation evaluation, and so is judging a gap against seed noise ([PAPERS](PAPERS.md#is-a-gap-real-noise-in-evaluation)).
+Design decisions are judged on validation. Test only describes the gaps a table reports; nothing is picked on it. Two caveats: a seed std from 5 seeds of two configs is a rough estimate (the true one could be well below or above it), and across the dozen or so comparisons in these docs, one could come out "ahead" by chance at 95%. The paired test and its bootstrap check are standard in retrieval and recommendation evaluation, and so is judging a gap against seed noise ([PAPERS](PAPERS.md#is-a-gap-real-noise-in-evaluation)).
 
 ## v1: Vanilla SASRec + BCE Loss
 
@@ -98,51 +99,51 @@ Number Items: 3,416
 Dataset Lengths: 6040 6040 6040
 Model parameters: 211,500
 Estimate batches per epoch: 47
-[15:47:19] [Epoch 1/200] Avg loss: 1.1605 | Avg P(pos): 0.5904
-[15:47:21] [Epoch 2/200] Avg loss: 0.9943 | Avg P(pos): 0.6717
-[15:47:23] [Epoch 3/200] Avg loss: 0.9632 | Avg P(pos): 0.6795
-[15:47:25] [Epoch 4/200] Avg loss: 0.9051 | Avg P(pos): 0.7075
-[15:47:27] [Epoch 5/200] Avg loss: 0.8501 | Avg P(pos): 0.7292
+[20:43:50] [Epoch 1/200] Avg loss: 1.1714 | Avg P(pos): 0.5850
+[20:43:53] [Epoch 2/200] Avg loss: 0.9969 | Avg P(pos): 0.6705
+[20:43:55] [Epoch 3/200] Avg loss: 0.9677 | Avg P(pos): 0.6778
+[20:43:57] [Epoch 4/200] Avg loss: 0.9080 | Avg P(pos): 0.7052
+[20:44:00] [Epoch 5/200] Avg loss: 0.8565 | Avg P(pos): 0.7262
 ...
-[15:48:08] [Epoch 20/200] Avg loss: 0.5852 | Avg P(pos): 0.8182 | HR@10: 0.7778 NDCG@10: 0.5079
-[15:48:59] [Epoch 40/200] Avg loss: 0.5014 | Avg P(pos): 0.8466 | HR@10: 0.8207 NDCG@10: 0.5697
-[15:49:50] [Epoch 60/200] Avg loss: 0.4774 | Avg P(pos): 0.8549 | HR@10: 0.8300 NDCG@10: 0.5868
-[15:50:40] [Epoch 80/200] Avg loss: 0.4566 | Avg P(pos): 0.8618 | HR@10: 0.8349 NDCG@10: 0.6010
-[15:51:30] [Epoch 100/200] Avg loss: 0.4494 | Avg P(pos): 0.8642 | HR@10: 0.8361 NDCG@10: 0.6089
-[15:52:20] [Epoch 120/200] Avg loss: 0.4341 | Avg P(pos): 0.8690 | HR@10: 0.8427 NDCG@10: 0.6113
-[15:53:10] [Epoch 140/200] Avg loss: 0.4323 | Avg P(pos): 0.8699 | HR@10: 0.8422 NDCG@10: 0.6167
-[15:53:59] [Epoch 160/200] Avg loss: 0.4337 | Avg P(pos): 0.8691 | HR@10: 0.8399 NDCG@10: 0.6077
-[15:54:49] [Epoch 180/200] Avg loss: 0.4238 | Avg P(pos): 0.8724 | HR@10: 0.8444 NDCG@10: 0.6141
-[15:55:38] [Epoch 200/200] Avg loss: 0.4184 | Avg P(pos): 0.8742 | HR@10: 0.8432 NDCG@10: 0.6133
-[15:55:47] [Epochs 200] Test metrics: HR@10: 0.8220 NDCG@10: 0.5910
+[20:44:46] [Epoch 20/200] Avg loss: 0.5874 | Avg P(pos): 0.8178 | HR@10: 0.7859 NDCG@10: 0.5171
+[20:45:43] [Epoch 40/200] Avg loss: 0.5102 | Avg P(pos): 0.8442 | HR@10: 0.8169 NDCG@10: 0.5634
+[20:46:40] [Epoch 60/200] Avg loss: 0.4869 | Avg P(pos): 0.8520 | HR@10: 0.8290 NDCG@10: 0.5851
+[20:47:36] [Epoch 80/200] Avg loss: 0.4659 | Avg P(pos): 0.8587 | HR@10: 0.8353 NDCG@10: 0.6001
+[20:48:31] [Epoch 100/200] Avg loss: 0.4591 | Avg P(pos): 0.8611 | HR@10: 0.8343 NDCG@10: 0.6021
+[20:49:25] [Epoch 120/200] Avg loss: 0.4438 | Avg P(pos): 0.8661 | HR@10: 0.8392 NDCG@10: 0.6067
+[20:50:21] [Epoch 140/200] Avg loss: 0.4425 | Avg P(pos): 0.8666 | HR@10: 0.8432 NDCG@10: 0.6113
+[20:51:16] [Epoch 160/200] Avg loss: 0.4422 | Avg P(pos): 0.8666 | HR@10: 0.8427 NDCG@10: 0.6085
+[20:52:11] [Epoch 180/200] Avg loss: 0.4336 | Avg P(pos): 0.8696 | HR@10: 0.8454 NDCG@10: 0.6101
+[20:53:06] [Epoch 200/200] Avg loss: 0.4281 | Avg P(pos): 0.8713 | HR@10: 0.8442 NDCG@10: 0.6139
+[20:53:16] [Epochs 200] Test metrics: HR@10: 0.8214 NDCG@10: 0.5923
 
   Prediction demo (user 1):
     Recent history:  Bug's Life, A (1998), Antz (1998), Hunchback of Notre Dame, The (1996), Hercules (1997), Mulan (1998)
     Ground truth:    Pocahontas (1995)
     Model top-10:
        1. Lion King, The (1994)
-       2. Fantasia (1940)
-       3. Little Mermaid, The (1989)
-       4. Alice in Wonderland (1951)
-       5. Babe (1995)
-       6. Jungle Book, The (1967)
-       7. Charlotte's Web (1973)
-       8. Swan Princess, The (1994)
-       9. Fantasia 2000 (1999)
-      10. Anastasia (1997)
+       2. Fantasia 2000 (1999)
+       3. Muppet Christmas Carol, The (1992)
+       4. Prince of Egypt, The (1998)
+       5. Swan Princess, The (1994)
+       6. Anastasia (1997)
+       7. Fantasia (1940)
+       8. Nightmare Before Christmas, The (1993)
+       9. Alice in Wonderland (1951)
+      10. Babe (1995)
 ```
 
 ### Takeaway
 
 **What we built.** A causal Transformer decoder (SASRec) trained with binary cross-entropy loss and 1 negative per positive, evaluated with leave-one-out ranking against 100 random negatives. Each position attends to the items before it and predicts the next one, so a sequence gives one training signal per position, not one per user.
 
-**It reproduces the paper.** v1 uses the paper's settings for ML-1M (embedding size 50, 2 blocks, 1 head, dropout 0.2, Adam at learning rate 0.001, batches of 128) and its evaluation, and comes within a point of its numbers: test HR@10 0.8220 and NDCG@10 0.5910 in the run above (0.8162 and 0.5909 on a Modal A10), against 0.8245 and 0.5905 in the paper (Table III).
+**It reproduces the paper.** v1 uses the paper's settings for ML-1M (embedding size 50, 2 blocks, 1 head, dropout 0.2, Adam at learning rate 0.001, batches of 128) and its evaluation, and comes within a point of its numbers: test HR@10 0.8214 and NDCG@10 0.5923 in the run above (a MacBook GPU, commit `2597319`; 0.8192 and 0.5887 on a Modal A10), against 0.8245 and 0.5905 in the paper (Table III).
 
 **What the metrics mean.** Validation HR@10 = 0.84 means that for 84% of users, the model ranked the actual next item in the top 10 of 101 candidates. NDCG@10 = 0.61 means that when it did, the item tended to land in the first two or three positions, not at position 10.
 
 **The starting weights matter more than they look.** `init_weights` starts the model the way the code released with the paper does ("the authors' code" from here on): Glorot uniform for every weight (Glorot & Bengio 2010), zero biases, and item embeddings multiplied by sqrt(d) going in. The paper doesn't mention any of this, and the model trains without it. But PyTorch's default for an embedding table is N(0, 1), about 40 times larger than the item table here (std 0.024). With PyTorch's defaults the same model ends more than 8 points lower, at test HR@10 0.7338 and NDCG@10 0.4735 (`train_v1.py` at commit `d9774e5`, which set no init). For its first 40 epochs it also sits at a validation HR@10 of 0.43 to 0.44, about what ranking by popularity scores (0.43 in the paper's Table III), before it starts using the sequence. The likely cause is the optimizer, not the model: Adam moves a weight by at most about the learning rate per step, so a table that starts 40 times larger takes 40 times as long to change by the same proportion ([DETAILS](DETAILS.md#why-embedding-tables-start-small) tests this on v4).
 
-**Padding is left out of everything.** The model reads the last 199 items of each user. A user with fewer gets item 0 in front of their sequence, so every row of a batch has the same length. That filler isn't something the user did, so it is left out three ways: its embedding is zero, the loss skips it as a target, and no position attends to it. The paper's attention formula hides only later positions; the authors' code hides padding too, and v1 follows the code. Every position still attends to itself, so a padding position has something to attend to (`SASRec.forward` draws the mask). On ML-1M this doesn't move the accuracy. With padding left visible (`train_v1.py` at commit `637b8c1`, the same seed on the same MacBook), test HR@10 is 0.8219 against 100 sampled items and 0.2404 against the full catalog; with it hidden, 0.8194 and 0.2369, a tie on 6,040 users.
+**Padding is left out of everything.** The model reads the last 199 items of each user. A user with fewer gets item 0 in front of their sequence, so every row of a batch has the same length. That filler isn't something the user did, so it is left out three ways: its embedding is zero, the loss skips it as a target, and no position attends to it. The paper's attention formula hides only later positions; the authors' code hides padding too, and v1 follows the code. Every position still attends to itself, so a padding position has something to attend to (`SASRec.forward` draws the mask). On ML-1M this doesn't move the accuracy. With padding left visible (`train_v1.py` at commit `637b8c1`, the same seed on the same MacBook), test HR@10 is 0.8219 against 100 sampled items and 0.2404 against the full catalog; with it hidden, 0.8194 and 0.2369, a tie on 6,040 users. (Runs on a MacBook GPU aren't bit-for-bit repeatable: the run above, from the same code, gives 0.8214.)
 
 **What's wrong: overconfidence.** BCE treats each item as its own yes/no question, "is this the next item?", and with one negative it only has to tell the true item from one random item. That is easy, so the model learns to say yes freely. Avg P(pos), averaged over real targets, ends at 0.87: the model is 87% sure the true item is next, though it is one of 3,416 candidates and a guess would be right about 0.03% of the time (1 in 3,416). With so little to tell apart, it can score many items about as high as the true one. v2 puts the true item up against 256 negatives at once.
 
@@ -160,23 +161,23 @@ Number Items: 3,416
 Dataset Lengths: 6040 6040 6040
 Model parameters: 211,500
 Estimate batches per epoch: 47
-[15:55:50] [Epoch 1/200] Avg loss: 5.0355 (~0.7% correct)
-[15:55:52] [Epoch 2/200] Avg loss: 4.6476 (~1.0% correct)
-[15:55:53] [Epoch 3/200] Avg loss: 4.5188 (~1.1% correct)
-[15:55:55] [Epoch 4/200] Avg loss: 4.2857 (~1.4% correct)
-[15:55:56] [Epoch 5/200] Avg loss: 4.1218 (~1.6% correct)
+[20:53:19] [Epoch 1/200] Avg loss: 5.0504 (~0.6% correct)
+[20:53:21] [Epoch 2/200] Avg loss: 4.6537 (~1.0% correct)
+[20:53:22] [Epoch 3/200] Avg loss: 4.5223 (~1.1% correct)
+[20:53:24] [Epoch 4/200] Avg loss: 4.2897 (~1.4% correct)
+[20:53:25] [Epoch 5/200] Avg loss: 4.1063 (~1.6% correct)
 ...
-[15:56:27] [Epoch 20/200] Avg loss: 3.0895 (~4.6% correct) | HR@10: 0.8000 NDCG@10: 0.5684
-[15:57:05] [Epoch 40/200] Avg loss: 2.8417 (~5.8% correct) | HR@10: 0.8278 NDCG@10: 0.6148
-[15:57:44] [Epoch 60/200] Avg loss: 2.7437 (~6.4% correct) | HR@10: 0.8394 NDCG@10: 0.6216
-[15:58:22] [Epoch 80/200] Avg loss: 2.6985 (~6.7% correct) | HR@10: 0.8437 NDCG@10: 0.6298
-[15:59:01] [Epoch 100/200] Avg loss: 2.6711 (~6.9% correct) | HR@10: 0.8422 NDCG@10: 0.6303
-[15:59:39] [Epoch 120/200] Avg loss: 2.6216 (~7.3% correct) | HR@10: 0.8465 NDCG@10: 0.6366
-[16:00:18] [Epoch 140/200] Avg loss: 2.6276 (~7.2% correct) | HR@10: 0.8517 NDCG@10: 0.6413
-[16:00:56] [Epoch 160/200] Avg loss: 2.6266 (~7.2% correct) | HR@10: 0.8512 NDCG@10: 0.6407
-[16:01:35] [Epoch 180/200] Avg loss: 2.5986 (~7.4% correct) | HR@10: 0.8490 NDCG@10: 0.6431
-[16:02:14] [Epoch 200/200] Avg loss: 2.6111 (~7.3% correct) | HR@10: 0.8515 NDCG@10: 0.6426
-[16:02:23] [Epochs 200] Test metrics: HR@10: 0.8228 NDCG@10: 0.6219
+[20:53:59] [Epoch 20/200] Avg loss: 3.1267 (~4.4% correct) | HR@10: 0.8007 NDCG@10: 0.5694
+[20:54:41] [Epoch 40/200] Avg loss: 2.8763 (~5.6% correct) | HR@10: 0.8248 NDCG@10: 0.6134
+[20:55:25] [Epoch 60/200] Avg loss: 2.7761 (~6.2% correct) | HR@10: 0.8379 NDCG@10: 0.6214
+[20:56:08] [Epoch 80/200] Avg loss: 2.7319 (~6.5% correct) | HR@10: 0.8409 NDCG@10: 0.6298
+[20:56:50] [Epoch 100/200] Avg loss: 2.7006 (~6.7% correct) | HR@10: 0.8373 NDCG@10: 0.6298
+[20:57:32] [Epoch 120/200] Avg loss: 2.6499 (~7.1% correct) | HR@10: 0.8429 NDCG@10: 0.6341
+[20:58:14] [Epoch 140/200] Avg loss: 2.6574 (~7.0% correct) | HR@10: 0.8510 NDCG@10: 0.6415
+[20:58:57] [Epoch 160/200] Avg loss: 2.6534 (~7.0% correct) | HR@10: 0.8464 NDCG@10: 0.6381
+[20:59:43] [Epoch 180/200] Avg loss: 2.6249 (~7.2% correct) | HR@10: 0.8480 NDCG@10: 0.6421
+[21:00:24] [Epoch 200/200] Avg loss: 2.6407 (~7.1% correct) | HR@10: 0.8498 NDCG@10: 0.6401
+[21:00:34] [Epochs 200] Test metrics: HR@10: 0.8219 NDCG@10: 0.6201
 
   Prediction demo (user 1):
     Recent history:  Bug's Life, A (1998), Antz (1998), Hunchback of Notre Dame, The (1996), Hercules (1997), Mulan (1998)
@@ -185,12 +186,12 @@ Estimate batches per epoch: 47
        1. Lion King, The (1994)
        2. Anastasia (1997)
        3. Prince of Egypt, The (1998)
-       4. Iron Giant, The (1999)
-       5. Babe (1995)
-       6. Little Mermaid, The (1989)
-       7. Balto (1995)
-       8. Pocahontas (1995) <- hit
-       9. Rescuers Down Under, The (1990)
+       4. Little Mermaid, The (1989)
+       5. Charlotte's Web (1973)
+       6. Rescuers Down Under, The (1990)
+       7. 101 Dalmatians (1961)
+       8. Alice in Wonderland (1951)
+       9. Balto (1995)
       10. Swan Princess, The (1994)
 ```
 
@@ -200,7 +201,7 @@ Estimate batches per epoch: 47
 
 **What sampled softmax does differently.** Instead of a separate yes/no question for each candidate (BCE), sampled softmax asks "which of these 257 items is the correct next one?" The positive competes against 256 negatives in one softmax. The probabilities must sum to 1, so the model can't say yes to everything: pushing one item up pushes the others down.
 
-**Why the loss doesn't go to zero.** v2's loss drops from 5.04 to 2.61 and is nearly flat by the end, well below chance (5.55). It can't reach zero, because picking the one true item out of 257 is genuinely uncertain.
+**Why the loss doesn't go to zero.** v2's loss drops from 5.05 to 2.64 and is nearly flat by the end, well below chance (5.55). It can't reach zero, because picking the one true item out of 257 is genuinely uncertain.
 
 **What improved: where the right item lands.** v1 already puts the ground truth in the top 10 of its 101 candidates for 84% of users, and v2 barely moves that: HR@10 is 0.85 on validation and the same 0.82 on test. What moves is where in the top 10 the item lands: NDCG@10 gains 3 points, on validation and on test. Ranking against 100 random items hides most of the change, though: against the whole catalog, v2 is 6 points of HR@10 ahead of v1 (v4).
 
@@ -244,62 +245,62 @@ Number Items: 3,416
 Dataset Lengths: 6040 6040 6040
 Model parameters: 211,500
 Estimate batches per epoch: 47
-[16:02:28] [Epoch 1/200] Avg loss: 0.3580 | Avg P(pos): 0.3059
-[16:02:30] [Epoch 2/200] Avg loss: 0.0685 | Avg P(pos): 0.0743
-[16:02:31] [Epoch 3/200] Avg loss: 0.0259 | Avg P(pos): 0.0264
-[16:02:33] [Epoch 4/200] Avg loss: 0.0152 | Avg P(pos): 0.0135
-[16:02:35] [Epoch 5/200] Avg loss: 0.0112 | Avg P(pos): 0.0085
+[21:00:37] [Epoch 1/200] Avg loss: 0.3601 | Avg P(pos): 0.3129
+[21:00:39] [Epoch 2/200] Avg loss: 0.0676 | Avg P(pos): 0.0787
+[21:00:41] [Epoch 3/200] Avg loss: 0.0260 | Avg P(pos): 0.0288
+[21:00:44] [Epoch 4/200] Avg loss: 0.0153 | Avg P(pos): 0.0147
+[21:00:46] [Epoch 5/200] Avg loss: 0.0113 | Avg P(pos): 0.0090
 ...
-[16:03:15] [Epoch 20/200] Avg loss: 0.0077 | Avg P(pos): 0.0094 | HR@10: 0.5820 NDCG@10: 0.3386
-[16:04:01] [Epoch 40/200] Avg loss: 0.0064 | Avg P(pos): 0.0449 | HR@10: 0.7833 NDCG@10: 0.5484
-[16:04:47] [Epoch 60/200] Avg loss: 0.0060 | Avg P(pos): 0.0618 | HR@10: 0.8161 NDCG@10: 0.5933
-[16:05:33] [Epoch 80/200] Avg loss: 0.0059 | Avg P(pos): 0.0701 | HR@10: 0.8250 NDCG@10: 0.6095
-[16:06:17] [Epoch 100/200] Avg loss: 0.0058 | Avg P(pos): 0.0742 | HR@10: 0.8276 NDCG@10: 0.6193
-[16:07:02] [Epoch 120/200] Avg loss: 0.0058 | Avg P(pos): 0.0794 | HR@10: 0.8348 NDCG@10: 0.6249
-[16:07:46] [Epoch 140/200] Avg loss: 0.0057 | Avg P(pos): 0.0804 | HR@10: 0.8409 NDCG@10: 0.6324
-[16:08:31] [Epoch 160/200] Avg loss: 0.0057 | Avg P(pos): 0.0817 | HR@10: 0.8437 NDCG@10: 0.6360
-[16:09:15] [Epoch 180/200] Avg loss: 0.0057 | Avg P(pos): 0.0843 | HR@10: 0.8404 NDCG@10: 0.6361
-[16:09:59] [Epoch 200/200] Avg loss: 0.0057 | Avg P(pos): 0.0836 | HR@10: 0.8444 NDCG@10: 0.6346
-[16:10:08] [Epochs 200] Test metrics: HR@10: 0.8162 NDCG@10: 0.6091
+[21:01:25] [Epoch 20/200] Avg loss: 0.0079 | Avg P(pos): 0.0077 | HR@10: 0.5230 NDCG@10: 0.2924
+[21:02:15] [Epoch 40/200] Avg loss: 0.0065 | Avg P(pos): 0.0409 | HR@10: 0.7828 NDCG@10: 0.5417
+[21:03:04] [Epoch 60/200] Avg loss: 0.0061 | Avg P(pos): 0.0583 | HR@10: 0.8132 NDCG@10: 0.5925
+[21:03:53] [Epoch 80/200] Avg loss: 0.0060 | Avg P(pos): 0.0672 | HR@10: 0.8265 NDCG@10: 0.6120
+[21:04:41] [Epoch 100/200] Avg loss: 0.0059 | Avg P(pos): 0.0713 | HR@10: 0.8293 NDCG@10: 0.6187
+[21:05:29] [Epoch 120/200] Avg loss: 0.0058 | Avg P(pos): 0.0765 | HR@10: 0.8344 NDCG@10: 0.6260
+[21:06:17] [Epoch 140/200] Avg loss: 0.0058 | Avg P(pos): 0.0779 | HR@10: 0.8411 NDCG@10: 0.6318
+[21:07:05] [Epoch 160/200] Avg loss: 0.0058 | Avg P(pos): 0.0792 | HR@10: 0.8440 NDCG@10: 0.6320
+[21:07:52] [Epoch 180/200] Avg loss: 0.0057 | Avg P(pos): 0.0820 | HR@10: 0.8406 NDCG@10: 0.6368
+[21:08:40] [Epoch 200/200] Avg loss: 0.0057 | Avg P(pos): 0.0817 | HR@10: 0.8434 NDCG@10: 0.6350
+[21:08:49] [Epochs 200] Test metrics: HR@10: 0.8121 NDCG@10: 0.6090
 
   Prediction demo (user 1):
     Recent history:  Bug's Life, A (1998), Antz (1998), Hunchback of Notre Dame, The (1996), Hercules (1997), Mulan (1998)
     Ground truth:    Pocahontas (1995)
     Model top-10:
        1. Lion King, The (1994)
-       2. Prince of Egypt, The (1998)
-       3. Anastasia (1997)
-       4. Rescuers Down Under, The (1990)
-       5. Iron Giant, The (1999)
-       6. Balto (1995)
-       7. Parent Trap, The (1998)
-       8. Babe (1995)
-       9. Pocahontas (1995) <- hit
-      10. Fantasia 2000 (1999)
+       2. Anastasia (1997)
+       3. Iron Giant, The (1999)
+       4. Prince of Egypt, The (1998)
+       5. Balto (1995)
+       6. Rescuers Down Under, The (1990)
+       7. Pocahontas (1995) <- hit
+       8. 101 Dalmatians (1961)
+       9. Parent Trap, The (1998)
+      10. Stuart Little (1999)
 ```
 
 ### Takeaway
 
-**What we changed.** Only the loss, again. The model is the same as in v1 and v2, and v3 samples 256 negatives per user as v2 does. Sampled softmax is replaced with generalized binary cross-entropy (gBCE), which goes back to BCE's yes/no question for each item, then corrects BCE's overconfidence with one calibration parameter, `t`.
+**What we changed.** Only the loss, again. The model is the same as in v1 and v2, and v3 samples 256 negatives per user as v2 does. It also keeps their init, the SASRec authors', rather than the defaults of gSASRec's PyTorch code (PyTorch's N(0, 1) embedding tables, no sqrt(d) scale, and a separate table for scoring items), so v2 to v3 changes only the loss. Sampled softmax is replaced with generalized binary cross-entropy (gBCE), which goes back to BCE's yes/no question for each item, then corrects BCE's overconfidence with one calibration parameter, `t`.
 
 **What gBCE does differently.** With 256 sampled negatives, the model sees only α = 256/3,415 ≈ 7.5% of the items it should be ranked against. BCE trained this way learns probabilities that are far too high, because it has no idea how many items it never saw. gBCE fixes this by raising the positive's predicted probability to a power β, which is the same as multiplying the positive term by β: `-log(P^β) = β · -log(P)`. β comes from `t` and the sampling rate: `β = α · (t · (1 - 1/α) + 1/α)`. With `t = 0`, β = 1 and gBCE is plain BCE. With `t = 1`, β = α and the correction is complete. The paper's default, `t = 0.75`, gives β ≈ 0.31 here. As in the authors' PyTorch port, the loss is the average of the positive term and the 256 negative terms.
 
 **With the same 256 negatives, the three losses rank alike.** v2 changed the loss and the number of negatives together. `train_v3.py --t 0` is plain BCE with v3's 256 negatives, which separates the two:
 
-| Loss (ML-1M, 200 epochs) | Negatives | Val HR@10 | Val NDCG@10 | Test HR@10 | Test NDCG@10 |
+| Loss (ML-1M, 200 epochs, MacBook GPU, commit `2597319`) | Negatives | Val HR@10 | Val NDCG@10 | Test HR@10 | Test NDCG@10 |
 |--------------------------|-----------|-----------|-------------|------------|--------------|
-| v1: BCE | 1 | 0.8432 | 0.6133 | 0.8220 | 0.5910 |
-| v2: sampled softmax | 256 | 0.8515 | 0.6426 | 0.8228 | 0.6219 |
-| plain BCE (`--t 0`, β = 1) | 256 | 0.8452 | 0.6361 | 0.8180 | 0.6138 |
-| **v3: gBCE (`t = 0.75`, β ≈ 0.31)** | **256** | **0.8444** | **0.6346** | **0.8162** | **0.6091** |
+| v1: BCE | 1 | 0.8442 | 0.6139 | 0.8214 | 0.5923 |
+| v2: sampled softmax | 256 | 0.8498 | 0.6401 | 0.8219 | 0.6201 |
+| plain BCE (`--t 0`, β = 1) | 256 | 0.8424 | 0.6349 | 0.8147 | 0.6107 |
+| **v3: gBCE (`t = 0.75`, β ≈ 0.31)** | **256** | **0.8434** | **0.6350** | **0.8121** | **0.6090** |
 
-Against 100 random items, HR@10 doesn't tell the four apart: they are within a point of each other. NDCG@10 does. The three losses with 256 negatives are 2 to 3 points ahead of v1 and within about a point of each other: sampled softmax is slightly ahead, and the two BCE variants tie. So most of what v2 gained over v1 came from the 256 negatives, not the softmax. Petrov & Macdonald report the same on ML-1M: with 256 negatives, 7.5% of the catalog, BCE, gBCE and sampled softmax reach a similar NDCG@10, and gBCE's advantage shows with few negatives (their Section 6.2.4). v4 scores these models against the full catalog, where the gap to v1 is much larger.
+Against 100 random items, HR@10 doesn't tell the four apart: they are within a point of each other. NDCG@10 does. The three losses with 256 negatives are 1.7 to 2.8 points ahead of v1 and within about a point of each other: sampled softmax is slightly ahead, and the two BCE variants tie. So most of what v2 gained over v1 came from the 256 negatives, not the softmax. Petrov & Macdonald report the same on ML-1M: with 256 negatives, 7.5% of the catalog, BCE, gBCE and sampled softmax reach a similar NDCG@10, and gBCE's advantage shows with few negatives (their Section 6.2.4). v4 scores these models against the full catalog, where the gap to v1 is much larger.
 
-**gBCE starts more slowly.** β < 1 shrinks the positive's share of the gradient, and the model takes longer to start using the sequence: at epoch 20, v3's validation HR@10 is 0.58, against 0.66 for plain BCE and 0.80 for sampled softmax. By epoch 200 it has caught up with plain BCE.
+**gBCE starts more slowly.** β < 1 shrinks the positive's share of the gradient, and the model takes longer to start using the sequence: at epoch 20, v3's validation HR@10 is 0.52, against 0.61 for plain BCE and 0.80 for sampled softmax. By epoch 200 it has caught up with plain BCE.
 
 **`t` and the number of negatives work together.** α is the fraction of negatives sampled, so the correction depends on both knobs. With all 3,415 negatives, α = 1 and β = 1 for any `t`: there is nothing to correct. With a single negative and `t = 0.75`, β ≈ 0.25. `num_negatives` sets how big the gap is; `t` sets how much of it to close.
 
-**What calibration buys, and what it doesn't.** gBCE's benefit is in the probability values themselves, which matter when you use a score as a probability, for example multiplying P(purchase) by price to estimate revenue. HR@10 and NDCG@10 only see the order of the scores, so they can't show it. `Avg P(pos)` does move: over real targets at 200 epochs it is 0.084 for gBCE and 0.18 for plain BCE, both with 256 negatives, against 0.87 for v1 with one. More negatives already pull the probabilities down, and gBCE pulls them further. Lower isn't automatically better calibrated, though: calibration compares each probability with how often the item really is next, which the paper measures against the full catalog and this repo doesn't compute.
+**What calibration buys, and what it doesn't.** gBCE's benefit is in the probability values themselves, which matter when you use a score as a probability, for example multiplying P(purchase) by price to estimate revenue. HR@10 and NDCG@10 only see the order of the scores, so they can't show it. `Avg P(pos)` does move: over real targets at 200 epochs it is 0.082 for gBCE and 0.18 for plain BCE, both with 256 negatives, against 0.87 for v1 with one. More negatives already pull the probabilities down, and gBCE pulls them further. Lower isn't automatically better calibrated, though: calibration compares each probability with how often the item really is next, which the paper measures against the full catalog and this repo doesn't compute.
 
 **Which loss to carry forward.** With 256 negatives, the choice changes little here. Sampled softmax is the simplest of the three (no `t` to set), slightly ahead on the metrics above, and what HSTU and eSASRec train with, so v4+ use it. gBCE is the one to reach for when a score has to work as a probability, or when only a few negatives fit in memory.
 
@@ -315,15 +316,15 @@ Against 100 random items, HR@10 doesn't tell the four apart: they are within a p
 
 **What changed.** Same sampled softmax loss as v2, plus five implementation refinements, full-catalog evaluation and resumable checkpoints. v4 is the last single-file version: v5 runs this same script, and v6+ import a shared `sasrec/` package.
 
-**Results on ML-1M, against the full catalog (200 epochs, dim=50, blocks=2, heads=1, seed=42, on a Modal A10 with `--device cuda`; v1-v3 ran at commit `45e097d` and v4 at `d9774e5`, and v4's run on a Mac with `--device mps` lands within 0.5 points):**
+**Results on ML-1M, against the full catalog (200 epochs, dim=50, blocks=2, heads=1, seed=42, on a Modal A10 with `--device cuda`; commit `2597319`):**
 
 | Version | Loss | Negatives | Val HR@10 | Val NDCG@10 | Test HR@10 | Test NDCG@10 |
 |---------|------|-----------|-----------|-------------|------------|--------------|
-| v1* | BCE | 1 | 0.2551 | 0.1347 | 0.2424 | 0.1294 |
-| v2* | sampled softmax | 256 | 0.3187 | 0.1765 | 0.3063 | 0.1722 |
-| `train_v3.py --t 0`* | BCE | 256 | 0.3146 | 0.1752 | 0.2995 | 0.1704 |
-| v3* | gBCE | 256 | 0.3104 | 0.1747 | 0.2977 | 0.1702 |
-| **v4** | **sampled softmax** | **256** | **0.3167** | **0.1743** | **0.2993** | **0.1707** |
+| v1* | BCE | 1 | 0.2531 | 0.1329 | 0.2374 | 0.1249 |
+| v2* | sampled softmax | 256 | 0.3161 | 0.1770 | 0.2992 | 0.1713 |
+| `train_v3.py --t 0`* | BCE | 256 | 0.3156 | 0.1743 | 0.3010 | 0.1705 |
+| v3* | gBCE | 256 | 0.3121 | 0.1745 | 0.2927 | 0.1668 |
+| **v4** | **sampled softmax** | **256** | **0.3096** | **0.1740** | **0.2954** | **0.1654** |
 
 \*`train_v1.py` to `train_v3.py` themselves rank against 100 sampled items. To put every version on one metric, each was trained as is, then scored with v4's `evaluate` function, which takes the model unchanged:
 
@@ -360,13 +361,13 @@ script.main()
 
 **The refinements don't change the accuracy.** v4 trains with v2's loss and negatives and ends within 0.7 points of it on every metric. On 6,040 users a single HR@10 carries about 0.6 points of test-set noise, so that is a tie. So are the four rows with 256 negatives, all within a point of each other. What stands apart is v1, 6 points of HR@10 behind with its one negative.
 
-**What sampled evaluation hides.** Ranked against 101 items, v2's validation HR@10 is 0.86 in these A10 runs (0.85 on the Mac, in v2). Against all 3,416 items, the same model's is 0.32. Only the full-catalog number says how often the right movie would make a real top 10. Sampled evaluation also squeezes models together: v1 and v2 are 1 point of HR@10 apart on it (0.85 and 0.86) and 6 points apart here.
+**What sampled evaluation hides.** Ranked against 101 items, v2's validation HR@10 is 0.85 in these A10 runs, as on the Mac in v2. Against all 3,416 items, the same model's is 0.32. Only the full-catalog number says how often the right movie would make a real top 10. Sampled evaluation also squeezes models together: v1 and v2 are 0.6 points of HR@10 apart on it (0.8444 and 0.8505) and 6 points apart here.
 
-**Against published numbers.** Petrov & Macdonald (2023) score the same 3,416-item ML-1M against the full catalog (their Table 3). Their SASRec with BCE and one negative reaches 0.247 on HR@10 (which they call Recall@10) and 0.131 on NDCG@10; v1's test numbers are 0.2424 and 0.1294. Their gSASRec reaches 0.300 and 0.176, and v3's are 0.2977 and 0.1702. They train until validation stops improving for 200 epochs; v3 at 400 epochs scores 0.3031 and 0.1739. Zhai et al. (2024) report SASRec on ML-1M at HR@10 0.2853 and NDCG@10 0.1603 with full-catalog eval. Our v4 is higher (0.2993), but the numbers aren't directly comparable: our ML-1M drops items with fewer than 5 ratings (3,416 items), and theirs keeps the full catalog (3,706 items).
+**Against published numbers.** Petrov & Macdonald (2023) score the same 3,416-item ML-1M against the full catalog (their Table 3). Their SASRec with BCE and one negative reaches 0.247 on HR@10 (which they call Recall@10) and 0.131 on NDCG@10; v1's test numbers are 0.2374 and 0.1249. Their gSASRec reaches 0.300 and 0.176, and v3's are 0.2927 and 0.1668. They train until validation stops improving for 200 epochs; v3 at 400 epochs scores 0.3008 and 0.1725. Zhai et al. (2024) report SASRec on ML-1M at HR@10 0.2853 and NDCG@10 0.1603 with full-catalog eval. Our v4 is higher (0.2954), but the numbers aren't directly comparable: our ML-1M drops items with fewer than 5 ratings (3,416 items), and theirs keeps the full catalog (3,706 items).
 
 **What the refinements do:**
 
-- **Normal weight init with `std=1/sqrt(d)`**, and no scale on the item embeddings: one rule for every weight, where v1-v3 follow the authors' code (Glorot uniform, item embeddings × sqrt(d)). The attention and feed-forward weights get the same std either way; the embedding tables start larger, 0.14 against 0.024 for the items. On ML-1M it makes no difference we can measure, since v4 as a whole ties v2. On ML-20M, v7 started from the authors' init ends half a point of HR@10 behind v7 as written ([DETAILS](DETAILS.md#v7-with-the-sasrec-authors-init)). In 1.0, v4-v7's embeddings will start the way HSTU's do, with the sqrt(d) scale ([Differences](#differences)). (The code calls `trunc_normal_`, but its default cutoffs at ±2 are far outside this range, so nothing is cut; [DETAILS](DETAILS.md#a-stray-weight-in-the-v4-v7-init) covers one corner case.)
+- **HSTU's embedding init.** v1-v3 start every weight with Glorot uniform, the default of TensorFlow, which the authors' code runs on. For an embedding table its std depends on the catalog size: 0.024 for the items on ML-1M, 0.0086 on ML-20M. From v4 on, the item embeddings start the way HSTU's do, from a normal with std 0.02 cut at 2 std (0.018 after the cut), the same on every dataset, and the position embeddings from Xavier normal. The item embeddings are still multiplied by sqrt(d) going in, as in v1-v3 and HSTU, and the linear layers keep v1-v3's Glorot uniform. So from v4 on, SASRec and HSTU (v8) start their inputs the same way, and v8 changes only the layer. On ML-1M this doesn't move the accuracy, since v4 as a whole ties v2.
 - **Reversed positional embeddings** number positions back from the prediction, so index 0 is always the most recent item. Huang (2025, arxiv: 2504.09596) argues positions should count back from the item being predicted, and reversing the window does that for the last position. Here it changes nothing: every sequence is left-padded to the same length, so forward numbering already puts the prediction in a fixed position, and the two orders are the same table with its rows relabeled. Reversal matters when sequence lengths vary, as with right padding.
 - **Attention weight dropout** is new in v4. v1-v3 apply dropout only where the paper's formula does; standard Transformer implementations (e.g. tensor2tensor) and the SASRec authors' code also apply it to the attention weights after softmax.
 - **Two cleanups:** the causal mask is built once as a registered buffer instead of every forward pass, and the feed-forward activation and hidden size are configurable.
@@ -411,45 +412,43 @@ Others have noticed. [pmixer/SASRec.pytorch#47](https://github.com/pmixer/SASRec
 
 `bash train_v5.sh cuda`
 
-This preprocesses ML-20M and runs everything below in one pass, about 23 A10-hours in all: first three 3-epoch runs at 8 blocks that test each wire on its own (about 15 minutes each), then the pre-LN block and the SASRec authors' block (the wiring in the code released with the paper, v4) at 2, 4, 8 and 16 blocks, shallow depths first.
-
-The 100-epoch v5 rows in v6, v10 and the README re-run the pre-LN commands with `--epochs 100`, which resumes each 50-epoch run, e.g. `uv run python train_v4.py --dataset ml-20m --dim 256 --heads 8 --blocks 8 --num-negatives 256 --epochs 100 --eval-every 10 --device cuda`.
+This preprocesses ML-20M and runs everything below in one pass, about 45 A10-hours in all: first three 3-epoch runs at 8 blocks that test each wire on its own (about 15 minutes each), then the pre-LN block and the SASRec authors' block (the wiring in the code released with the paper, v4) at 2, 4, 8 and 16 blocks, 100 epochs each, shallow depths first.
 
 ### Takeaway
 
 **What changed.** No new code. v5 runs `train_v4.py` at 2, 4, 8 and 16 attention blocks on a much larger dataset, with both block wirings from v4. Two things scale up at once: the data, from ML-1M (6K users, 3.4K items) to ML-20M (138K users, 27K items), and the model, from dim=50 to dim=256 with 8 attention heads. The catalog, embedding size (256), sequence length (200) and batch size (128) match Zhai et al.'s (2024) ML-20M setup.
 
-**Results on ML-20M (50 epochs, dim=256, heads=8, batch=128, seed=42, full-catalog eval, one A10 GPU; commit `9bb88c6`):**
+**Results on ML-20M (100 epochs, dim=256, heads=8, batch=128, seed=42, full-catalog eval, one A10 GPU; commit `2597319`):**
 
-| Blocks | Params | Test HR@10 | Test NDCG@10 | Time/epoch |
-|--------|--------|------------|--------------|------------|
-| 2 | 7.7M | 0.2827 | 0.1624 | ~63s |
-| 4 | 8.5M | 0.2945 | 0.1711 | ~116s |
-| 8 | 10.1M | 0.3068 | 0.1803 | ~213s |
-| 16 | 13.2M | 0.3135 | 0.1859 | ~418s |
+| Blocks | Params | Val HR@10 | Test HR@10 | Test NDCG@10 | Time/epoch |
+|--------|--------|-----------|------------|--------------|------------|
+| 2 | 7.7M | 0.3167 | 0.2849 | 0.1630 | ~65s |
+| 4 | 8.5M | 0.3363 | 0.3053 | 0.1774 | ~116s |
+| 8 | 10.1M | 0.3533 | 0.3201 | 0.1886 | ~214s |
+| 16 | 13.2M | 0.3634 | 0.3274 | 0.1942 | ~411s |
 
-**Depth pays off, with diminishing returns.** Every step up in depth helps: from 2 to 16 blocks, HR improves by +10.9% and NDCG by +14.5%. But each doubling costs about 2x the training time for a similar or smaller gain: 16 blocks take 6.6x the time of 2. Validation HR@10 was still rising at epoch 50 for every depth, so these runs aren't fully converged; v6 and v10 compare against them at 100 epochs. v6 asks whether we can get more from the depth we already have.
+**Depth pays off, with diminishing returns.** Every step up in depth helps: from 2 to 16 blocks, test HR@10 rises 4.3 points (+15%) and NDCG@10 3.1 (+19%). But each doubling costs about 2x the training time for a smaller gain: 2.0 points from 2 to 4 blocks, 1.5 from 4 to 8 and 0.7 from 8 to 16, while 16 blocks take 6.3x the time of 2. v6 asks whether we can get more from the depth we already have.
 
 **Depth only pays off with pre-LN wiring.** Two papers report plain SASRec collapsing when it gets deep: Guo et al. (2024) from 4 blocks on ML-20M, and eSASRec (Tikhonovich et al., 2025), whose 8-layer SASRec baseline scores HR@10 0.0465. eSASRec's baseline runs on RecTools' port of the SASRec authors' code, which is wired differently from ours (see v4). Guo et al. say their SASRec "applies [the residual connection] after layer normalization", which matches the authors' code; their repository has no code, so we can't check the keys and values. Running the same sweep with both wiring flags flipped reproduces the collapse:
 
 | Blocks | Pre-LN (v5) Test HR@10 | Pre-LN NDCG@10 | Authors' code Test HR@10 | Authors' code NDCG@10 |
 |--------|------------|--------------|------------|--------------|
-| 2 | 0.2827 | 0.1624 | 0.2880 | 0.1655 |
-| 4 | 0.2945 | 0.1711 | 0.2968 | 0.1722 |
-| 8 | 0.3068 | 0.1803 | **0.0447** | **0.0210** |
-| 16 | 0.3135 | 0.1859 | **0.0418** | **0.0201** |
+| 2 | 0.2849 | 0.1630 | 0.2737 | 0.1544 |
+| 4 | 0.3053 | 0.1774 | 0.2914 | 0.1680 |
+| 8 | 0.3201 | 0.1886 | **0.0303** | **0.0144** |
+| 16 | 0.3274 | 0.1942 | **0.0328** | **0.0152** |
 
-At 2 blocks the authors' wiring is slightly ahead, at 4 they tie, and from 8 blocks it stops improving early. Its training loss sits at about 3.07 from the third epoch to the last, below chance (5.55) but far above pre-LN's 1.62 after 3 epochs, and validation agrees. Its 8-block HR@10 (0.0447) lands next to eSASRec's 0.0465, so eSASRec's collapse very likely comes from the block wiring, not from SASRec itself. Guo et al. describe the same wiring, but without their code we can't confirm it for theirs ([the investigation](https://github.com/eifuentes/nanoSASRec/issues/32)).
+At 2 and 4 blocks the authors' wiring trains, 1.1 and 1.4 points of HR@10 behind pre-LN, and from 8 blocks it stops improving early. Its training loss sits at about 3.0 from the third epoch to the last, below chance (5.55) but far above pre-LN's 1.50 after 3 epochs, and validation agrees. Its 8-block HR@10 (0.0303) is collapsed like eSASRec's 0.0465, so eSASRec's collapse very likely comes from the block wiring, not from SASRec itself. Guo et al. describe the same wiring, but without their code we can't confirm it for theirs ([the investigation](https://github.com/eifuentes/nanoSASRec/issues/32)).
 
 **Either change alone is enough to collapse.** Because the collapse shows from the first epoch, 3 epochs at 8 blocks are enough to test each change on its own:
 
 | 8 blocks, after 3 epochs | Training loss | Val HR@10 |
 |--------------------------|---------------|-----------|
-| Pre-LN | 1.62 | 0.1981 |
-| Residual from `LayerNorm(x)` only (`--attention-block-residual-from normed`) | 3.09 | 0.0454 |
-| Keys and values from `x` only (`--attention-block-kv-from input`) | 3.09 | 0.0436 |
+| Pre-LN | 1.50 | 0.2177 |
+| Residual from `LayerNorm(x)` only (`--attention-block-residual-from normed`) | 3.03 | 0.0338 |
+| Keys and values from `x` only (`--attention-block-kv-from input`) | 3.08 | 0.0416 |
 
-These are one seed each, but the gaps, about 0.20 against 0.045, are far beyond the seed-to-seed spread. Guo et al. see the collapse from 4 blocks; we see a tie at 4. They don't state their SASRec's loss, so we can't say whether it explains the difference. Their fix, the residual pattern used in Llama, moves the residual back onto `x` and recovers part of the lost accuracy (HR@10 0.138 at 8 blocks against 0.033), which fits the keys-and-values change collapsing on its own here, but without their code we can't confirm it. v6 shows a fix that also gets the authors' wiring through the first epochs.
+These are one seed each, but the gaps, about 0.22 against 0.04, are far beyond the seed-to-seed spread. Guo et al. see the collapse from 4 blocks; here, at 4, the authors' wiring still trains, 1.4 points behind. They don't state their SASRec's loss, so we can't say whether it explains the difference. Their fix, the residual pattern used in Llama, moves the residual back onto `x` and recovers part of the lost accuracy (HR@10 0.138 at 8 blocks against 0.033), which fits the keys-and-values change collapsing on its own here, but without their code we can't confirm it. v6 shows a fix that also gets the authors' wiring through the first epochs.
 
 ## v6: Gated Residuals
 
@@ -461,20 +460,24 @@ These are one seed each, but the gaps, about 0.20 against 0.045, are far beyond 
 
 v6 is the first version to import the shared `sasrec/` package. The package keeps only the pre-LN wiring, the one that scales in v5; v4's wiring flags stay in `train_v4.py`. From v6 on, matrix multiplies on CUDA run in TF32, as in HSTU's ML-20M setup ([DETAILS](DETAILS.md#tf32)); `--no-tf32` turns it off.
 
-**The problem with stacking blocks.** Each attention block adds its output back to a residual stream that flows through the whole model. With 2 blocks, this works fine. With 8, you have 8 randomly initialized transformations adding noise to the stream before any of them has learned anything useful, and the item embeddings get buried. Training eventually sorts this out, but early epochs are spent fighting through noise.
+**The problem with stacking blocks.** Each attention block adds its output back to a residual stream that flows through the whole model. Before training, every block is a random transformation, and each one adds its output to the stream before it has learned anything useful. With 2 blocks this hardly matters. With 8 or 16, the item embeddings that the stream starts from can be outweighed by noise, and early training goes into sorting that out. With the wrong wiring, it never does (v5).
 
 **ReZero's fix is simple.** Scale each sublayer's output (attention and feed-forward) by its own learnable scalar, initialized to zero. At the start of training every block is switched off, so the residual stream is just the item embeddings. As training goes on, each scalar grows from zero, turning its block on as it learns something worth adding. Total cost: 16 extra parameters for 8 blocks.
 
-**Results on ML-20M (dim=256, heads=8, 100 epochs, seed=42, full-catalog eval; commit `9bb88c6`):**
+**Results on ML-20M (dim=256, heads=8, 100 epochs, seed=42, full-catalog eval; commit `2597319`):**
 
-| Config | Blocks | Params | Test HR@10 | Test NDCG@10 |
-|--------|--------|--------|------------|--------------|
-| v5 | 2 | 7.7M | 0.2888 | 0.1640 |
-| v5 | 8 | 10.1M | 0.3164 | 0.1847 |
-| v5 | 16 | 13.2M | 0.3251 | 0.1928 |
-| v6 (ReZero) | 8 | 10.1M | **0.3247** | **0.1922** |
+| Config | Blocks | Params | Val HR@10 | Test HR@10 | Test NDCG@10 |
+|--------|--------|--------|-----------|------------|--------------|
+| v5 | 2 | 7.7M | 0.3167 | 0.2849 | 0.1630 |
+| v5 | 8 | 10.1M | 0.3533 | 0.3201 | 0.1886 |
+| v5 | 16 | 13.2M | **0.3634** | **0.3274** | **0.1942** |
+| v6 (ReZero) | 8 | 10.1M | 0.3558 | 0.3213 | 0.1898 |
 
-ReZero at 8 blocks matches plain SASRec at 16 blocks (0.3247 against 0.3251; validation 0.3590 against 0.3594), with 3.2M fewer parameters and less than half the time per epoch (181s against 418s; TF32 accounts for part of that, since v5 at 8 blocks takes 213s). 16 scalar parameters buy as much as doubling the depth.
+**On accuracy, ReZero is a tie here.** At 8 blocks, v6 and v5 are 0.1 points of test HR@10 apart (0.3 on validation), well inside the noise between two single runs (about 0.3 points, [Reading the Metrics](#reading-the-metrics)). Doubling the depth without ReZero does more: v5 at 16 blocks is 0.6 points ahead of v6 on test and 0.8 on validation, at more than twice the time per epoch (411s against 179s; TF32 accounts for part of that, since v5 at 8 blocks takes 214s).
+
+It wasn't always a tie. In v0.5.0, when v4-v7 started from a larger init (every weight from a normal with std 1/sqrt(d), and no sqrt(d) scale on the items), ReZero added 0.8 points at 8 blocks and matched v5 at 16 (commit `9bb88c6`). The likely reason the gain went away is the init: on today's, the first block moves the stream by 2.6 times its size before any training, against 8.7 on the old one (the table below), so there is much less for ReZero to fix. We haven't tested that directly.
+
+**What ReZero buys is safety.** Every block starts as a pass-through, whatever the init, the wiring or the depth, so adding blocks can't bury the input before training starts. Where the start is bad enough to stop training, that is the difference between a model that trains and one that collapses: ReZero gets the SASRec authors' wiring past the first epochs at 8 blocks, where it otherwise collapses (below), and it keeps HSTU's layer stable without its input LayerNorm (v8). Where the start is already gentle, as with pre-LN on today's init, it costs nothing and changes little. v6 keeps it on, and v7 onward build on it: 16 parameters for a model that starts the same way at any depth.
 
 **Gate or no gate.** The only difference between v5 and v6 is a gate between a sublayer's output and the add:
 
@@ -512,21 +515,22 @@ for block in model.modules():
         block.register_forward_hook(lambda m, i, o: moved.append(((o - i[0]).norm(dim=-1) / i[0].norm(dim=-1)).mean().item()))
 with torch.no_grad():
     model(torch.randint(1, 26745, (16, 199), generator=torch.Generator().manual_seed(0)))
-print([round(m, 2) for m in moved])  # [8.69, 1.42, 0.87, 0.6, 0.55, 0.44, 0.42, 0.42]
+print([round(m, 2) for m in moved])  # [2.6, 1.13, 0.85, 0.65, 0.61, 0.52, 0.45, 0.4]
 ```
 
 | 8 blocks, at initialization | Block 1 | Block 2 | Block 4 | Block 8 | After training |
 |-----------------------------|---------|---------|---------|---------|----------------|
-| Pre-LN, no gate (v5) | 8.69 | 1.42 | 0.60 | 0.42 | trains |
+| Pre-LN, no gate (v5) | 2.60 | 1.13 | 0.65 | 0.40 | trains |
 | Pre-LN + ReZero (v6) | 0 | 0 | 0 | 0 | trains |
-| Authors' code, no gate | 13.25 | 0.79 | 0.87 | 1.02 | collapses |
-| Authors' code + ReZero | 10.38* | 0 | 0 | 0 | trains (3-epoch check) |
+| Pre-LN, no gate, v0.5.0's init | 8.69 | 1.42 | 0.60 | 0.42 | trains |
+| Authors' code, no gate, v0.5.0's init | 13.25 | 0.79 | 0.87 | 1.02 | collapses |
+| Authors' code + ReZero, v0.5.0's init | 10.38* | 0 | 0 | 0 | trains (3-epoch check) |
 
-The first row is the snippet's output; the second comes from setting `residual_gate="rezero"`. The authors'-code rows were measured the same way on an earlier version of this code that had both the wiring flags and ReZero ([the same investigation as in v5](https://github.com/eifuentes/nanoSASRec/issues/32)). The shared package now keeps only the pre-LN wiring, so the snippet can't rebuild them.
+The first row is the snippet's output; the second comes from setting `residual_gate="rezero"`. The last three were measured the same way on an earlier version of this code, with v0.5.0's init and both the wiring flags and ReZero ([the same investigation as in v5](https://github.com/eifuentes/nanoSASRec/issues/32)). The shared package now keeps only the pre-LN wiring, so the snippet can't rebuild the authors'-code rows.
 
 \*The authors' block starts by normalizing the small item embeddings, which scales them up without changing their direction.
 
-Plain pre-LN is not a pass-through: its first block outweighs the item embeddings almost 9 to 1, which is the burying described above. Pre-LN still trains, because its residual stream is a plain sum that nothing re-normalizes, and each later block's share of it shrinks. The authors' block keeps moving the stream by about its full size at every block. With ReZero, every block starts as a pass-through on either wiring, and ReZero gets the authors' block past the first epochs too. In a one-off run at 8 blocks (from that investigation, with 512 negatives, where chance is 6.24), its loss after 3 epochs is 1.88 with ReZero, the same as v6, against 3.74 without. These numbers describe the start of training only; we haven't measured why the authors' block then stays stuck.
+Plain pre-LN is not a pass-through: on v0.5.0's init its first block outweighed the item embeddings almost 9 to 1, which is the burying described above; on today's, 2.6 to 1. Pre-LN trains either way, because its residual stream is a plain sum that nothing re-normalizes, and each later block's share of it shrinks. The authors' block keeps moving the stream by about its full size at every block. With ReZero, every block starts as a pass-through on either wiring, and ReZero gets the authors' block past the first epochs too. In a one-off run at 8 blocks (from that investigation, on v0.5.0's init, with 512 negatives, where chance is 6.24), its loss after 3 epochs is 1.88 with ReZero, the same as v6, against 3.74 without. These numbers describe the start of training only; we haven't trained that combination further, or measured why the authors' block then stays stuck.
 
 ## v7: Relative Position & Time Bias
 
@@ -557,6 +561,8 @@ Negative values mean "this item is in the future", and causal masking zeros thos
 
 v7 keeps v6's absolute position embeddings too, as HSTU does (`--no-abs-pos-emb` drops them).
 
+The bias tables start the way HSTU's do, from a normal with std 0.02. And the time bias only ever sees gaps between real ratings: a short history is filled on the left with item 0 and timestamp 0, and since no position attends to a padding position (v1), that filler timestamp is never read. In v0.5.0, attention in v1-v7 didn't hide padding, and v7 could read the calendar date through it ([DETAILS](DETAILS.md#what-v050s-v7-could-read-through-padding)).
+
 **Time gaps are measured from "now".** How long the user has been away matters: 10 seconds after their last rating they are mid-session, 3 weeks later they are starting fresh. So each position measures its time gaps back from the moment it predicts, not from its own item. Position `i` predicts item `i+1`, so its gap to item `j` is `ts[i+1] - ts[j]`, as in HSTU. The model reads one more timestamp than items: each item's time, then `now_ts`, the time the last position predicts at.
 
 ```
@@ -576,7 +582,7 @@ In training, each position's "now" is the next item's timestamp, so a batch's ti
 | over 1 hour | 9.5% | 0.1023 | 0.1995 | +9.7 |
 | all users | 100% | 0.3411 | 0.3685 | +2.7 |
 
-v7 with v9's recipe gains about the same, 2.8 points: 0.3452 to 0.3733. On validation, v9 goes from 0.3787 to 0.4051 and v7 with the recipe from 0.3813 to 0.4096. These are earlier runs than the release rows in v9's table (0.3671 and 0.3713, same settings and seed); the 0.1 to 0.2 points between them are run-to-run noise.
+v7 with v9's recipe gains about the same, 2.8 points: 0.3452 to 0.3733. On validation, v9 goes from 0.3787 to 0.4051 and v7 with the recipe from 0.3813 to 0.4096. These are earlier runs, on v0.5.0's code, than the rows in v9's table (v9 scores 0.3671 there, same settings and seed; the 0.1 points between them are run-to-run noise). v7's runs here could still read the calendar date through padding ([DETAILS](DETAILS.md#what-v050s-v7-could-read-through-padding)), worth up to 0.3 points on all users; v9's couldn't.
 
 - **Users who come back after an hour or more gain the most.** Their hit rate about doubles, and a live system gets this too, because it knows how long the user has been away. They are 1 in 10 users here and add 0.9 of the 2.7 points.
 - **Same-second ratings are a MovieLens quirk.** In ML-20M, 31% of ratings share an exact second with another rating by the same user, and 8.6% sit in groups of five or more, so the site must have saved them together. A gap of 0 tells the model the held-out item was saved with the last one. No request can happen between the two, so a live system never sees this case. It adds 1.2 points.
@@ -595,15 +601,15 @@ Two lessons for your own data. Train on the time you will have when serving: log
 | 858275917 | 719 | Multiplicity (1996) | validation |
 | 858275917 | 743 | Spy Hard (1996) | test |
 
-Nobody knows which of the last three this user rated last. The file's order makes it the one with the highest ID, for every user, so a model that has just read movie 719 with a gap of 0 seconds can rule out every movie with a lower ID. The models learn exactly that. We scored the release models again with only that order changed (test HR@10, 8 blocks, seed 42; [the study](https://github.com/eifuentes/nanoSASRec/issues/51)):
+Nobody knows which of the last three this user rated last. The file's order makes it the one with the highest ID, for every user, so a model that has just read movie 719 with a gap of 0 seconds can rule out every movie with a lower ID. The models learn exactly that. We scored the release models again with only that order changed (test HR@10, 8 blocks, seed 42; v9 from v0.5.0, the others at commit `2597319`; [the study](https://github.com/eifuentes/nanoSASRec/issues/51) has the script):
 
 | Test HR@10 | v9 | v7 + v9's recipe | v6 (reads no time) |
 |------------|----|------------------|--------------------|
-| All users, the split as it is | 0.3671 | 0.3713 | 0.3247 |
-| Users whose last two ratings share a second (20.6%) | 0.6376 | 0.6349 | 0.5551 |
-| The same users, with those two movies swapped | 0.3264 | 0.3235 | 0.4359 |
-| Everyone else (79.4%) | 0.2969 | 0.3030 | 0.2650 |
-| All users, each user's last same-second group in random order | 0.3224 | 0.3273 | 0.3074 |
+| All users, the split as it is | 0.3671 | 0.3675 | 0.3213 |
+| Users whose last two ratings share a second (20.6%) | 0.6376 | 0.6358 | 0.5474 |
+| The same users, with those two movies swapped | 0.3264 | 0.3092 | 0.4263 |
+| Everyone else (79.4%) | 0.2969 | 0.2979 | 0.2627 |
+| All users, each user's last same-second group in random order | 0.3224 | 0.3216 | 0.3042 |
 
 Swapping the two movies changes no timestamp and no time gap, yet for the time-aware models those users' hit rate halves, to about the level of everyone else. v6 leans on the order too, less: it can see that the IDs in a batch of ratings rise, but not that the next rating shares their second. These models were trained on the ordered data, so the swap also misleads them, and the drop overstates what the order is worth.
 
@@ -614,34 +620,34 @@ What follows from this:
 - **The same-second gain above is partly this order**, not only knowing that two ratings were saved together.
 - **Every ML-20M number on a split that keeps file order carries it**, ours and eSASRec's, from v5 on, and the time-aware ones most, because a gap of 0 is what tells the model it is inside such a group.
 - **HSTU's own preprocessing doesn't keep the order of ties**, the largest of the reasons its published numbers sit below ours ([BENCHMARKS](BENCHMARKS.md#how-these-compare-with-published-results)).
-- **SASRec's lead over HSTU doesn't come from it.** v7 with the recipe is ahead of v9 among everyone else (0.6 points) and with the groups shuffled (0.5), and level with it among the same-second users.
+- **It doesn't favor either layer.** v7 with the recipe and v9 are level among the same-second users, among everyone else, and with the groups shuffled (within 0.2 points in each).
 
 **The lesson is about building datasets: this is an anti-pattern to avoid.** A sort that looked harmless ("by time, ties in file order") gave the model a strong hint about the answer for a fifth of the test users, and nothing in the training curves or the metrics shows it; we found it only by asking why our numbers sat above the paper's. When you build a dataset for a recommender, check what order events with the same timestamp arrive in, where that order comes from, and whether a live system would have it. If it wouldn't, break ties at random, or with something the system really knows. More generally, be suspicious of any input that is more exact at evaluation than it will be when serving, like the same-second gaps above.
 
 We leave the split as it is. There is no right order for ratings saved in the same second: HSTU's preprocessing leaves it arbitrary, eSASRec's keeps the file's, and a shuffle is one more arbitrary choice. Every model here trains and is scored on the same split, so the comparisons between versions, which are what the curriculum is for, hold. Only the absolute numbers, and comparisons with other splits, need the caveat.
 
-**What each piece of the bias is worth.** v7 without one piece at a time (8 blocks, 100 epochs, seed 42, commit `b910df8`):
+**What each piece of the bias is worth.** v7 without one piece at a time (8 blocks, 100 epochs, seed 42, commit `2597319`; v7 itself at `2897e03`, the same code):
 
 | Config | Validation HR@10 | Validation NDCG@10 | Test HR@10 |
 |--------|------------------|--------------------|------------|
-| v7: position bias, time bias and absolute positions | **0.3996** | **0.2373** | **0.3656** |
-| No time bias (`--rel-time-bias none`) | 0.3640 | 0.2120 | 0.3303 |
-| No position bias (`--rel-pos-bias none`) | 0.3977 | 0.2362 | 0.3639 |
-| No absolute positions (`--no-abs-pos-emb`) | 0.3973 | 0.2351 | 0.3616 |
+| v7: position bias, time bias and absolute positions | **0.3942** | **0.2336** | **0.3595** |
+| No time bias (`--rel-time-bias none`) | 0.3596 | 0.2103 | 0.3255 |
+| No position bias (`--rel-pos-bias none`) | 0.3903 | 0.2310 | 0.3555 |
+| No absolute positions (`--no-abs-pos-emb`) | 0.3941 | 0.2335 | 0.3575 |
 
-- **Time does nearly all the work.** Without the time bias, v7 loses 3.6 points of validation HR@10. Without the position bias it loses 0.19, and without absolute positions 0.23: both ties. On test, dropping absolute positions costs 0.40, beyond the noise, but nothing is picked on test. Guo et al. (2024) also find time matters more than position.
+- **Time does most of the work.** Without the time bias, v7 loses 3.5 points of validation HR@10. The position bias adds a little beyond the noise: without it, v7 loses 0.39 on validation and 0.40 on test (`compare.py`). Without absolute positions it loses 0.01 on validation and 0.20 on test, a tie. Guo et al. (2024) also find time matters more than position.
 - **v7 keeps all three**, as HSTU does, so that v8 changes the layer and little else. The position bias costs 1,592 parameters and the absolute positions 50,944.
 
 An earlier round of these runs (commit `227780d`, before time gaps were measured from "now", validation at epoch 70) compared bucket layouts. T5's (Raffel et al. 2020; in the causal form its implementation uses, 16 exact buckets, then 16 log-spaced) and HSTU's tie within 0.15 points, for both distances and time gaps, so v7 uses HSTU's.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; v6 at commit `9bb88c6`, v7 at `b910df8`):**
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; v6 at commit `2597319`, v7 at `2897e03`, the same code):**
 
 | Config | Test HR@10 | Test NDCG@10 |
 |--------|------------|--------------|
-| v6 (ReZero) | 0.3247 | 0.1922 |
-| v7 (+ relative bias) | **0.3656** | **0.2202** |
+| v6 (ReZero) | 0.3213 | 0.1898 |
+| v7 (+ relative bias) | **0.3595** | **0.2158** |
 
-The bias adds 4.1 points of test HR@10 (4.1 on validation too: 0.3996 against 0.3590), for 2,624 parameters and about 25% more time per epoch (224s against 181s). A few thousand parameters that say when things happened are worth far more than doubling the depth was in v5. Without a "now", in v0.4.0, the same bias added 1.3 points; read the difference with the two MovieLens caveats above.
+The bias adds 3.8 points of test HR@10 (also 3.8 on validation: 0.3942 against 0.3558), for 2,624 parameters and about 20% more time per epoch (216s against 179s). A few thousand parameters that say when things happened are worth far more than doubling the depth was in v5 (0.7 points). Without a "now", in v0.4.0, the same bias added 1.3 points; read the difference with the two MovieLens caveats above.
 
 ## v8: HSTU
 
@@ -666,9 +672,9 @@ Three things change from SASRec's block:
 2. **A LayerNorm after attention.** Without softmax the output isn't bounded, so it is normalized before use.
 3. **A gate replaces the feed-forward network.** U, computed from the block's input, multiplies the attention output feature by feature. Because U already gates the block, HSTU has no ReZero.
 
-v8 keeps v7's loss. Along with the block come HSTU's input (item embeddings × sqrt(d), forward positions), init and bias layout (one bias per layer, shared by its heads, where v7 has one per head, shared by all blocks). The tables below test most of these one at a time. Forward against reversed positions isn't tested. v8 counts from each user's oldest item, so unlike v4's case this isn't a relabeling of the reversed table for the roughly 80% of users with fewer than 199 items.
+v8 keeps v7's loss, and its inputs start as v7's do: the same embedding init, the item embeddings × sqrt(d), and the bias tables at std 0.02. Along with the block come HSTU's forward positions, the init of the layer's own weights, and its bias layout (one bias per layer, shared by its heads, where v7 has one per head, shared by all blocks). The tables below test most of these one at a time. Forward against reversed positions isn't tested. v8 counts from each user's oldest item, so unlike v4's case this isn't a relabeling of the reversed table for the roughly 80% of users with fewer than 199 items.
 
-**The details.** v8 follows the setup behind the paper's ML-20M results, including details the paper's text doesn't spell out. Each detail below has a flag that switches it to an alternative. These ablations (validation, 8 blocks, seed 42, commit `227780d`; the init row at `70056a2`, which fixes that flag) trained with 512 negatives per user, before the switch to 256, and measured time gaps without a "now"; v8 itself scored 0.3769 at epoch 70.
+**The details.** v8 follows the setup behind the paper's ML-20M results, including details the paper's text doesn't spell out. Each detail below has a flag that switches it to an alternative. These ablations (validation, 8 blocks, seed 42, commit `227780d`) trained with 512 negatives per user, before the switch to 256, and measured time gaps without a "now"; v8 itself scored 0.3769 at epoch 70.
 
 | Detail | HSTU (v8 default) | Flag | Validation HR@10 | Change |
 |--------|--------------------------|------|------------------|--------|
@@ -676,14 +682,12 @@ v8 keeps v7's loss. Along with the block come HSTU's input (item embeddings × s
 | LayerNorms | no learned scale or shift | `--norm-affine` | 0.3795 | +0.26 |
 | Residual | plain `x + y` | `--residual-gate rezero` | 0.3761 | -0.08 |
 | Absolute positions | added | `--no-abs-pos-emb` | 0.3751 | -0.18 |
-| Init | std 0.02, item embeddings x sqrt(dim) | `--init sasrec` (v4-v7's init) | 0.3640 at epoch 50, against 0.3732 | -0.92 |
 | Input LayerNorm | the projection reads `LayerNorm(x)` | `--no-input-norm` | diverged | |
 
-Only φ1 (+0.47), the init (-0.92) and the input LayerNorm (diverged) are beyond the noise between two single runs (about 0.3 points, [Reading the Metrics](#reading-the-metrics)); the other three are ties.
+Only φ1 (+0.47) and the input LayerNorm (diverged) are beyond the noise between two single runs (about 0.3 points, [Reading the Metrics](#reading-the-metrics)); the other three are ties.
 
 - **φ1.** SwishLayerNorm, `h ⊙ sigmoid(LayerNorm(h))`, a common alternative that normalizes inside the projection, is the best single change here. HSTU doesn't use it on the projection, so v8 keeps SiLU. v9 shows the gain doesn't survive HSTU's training recipe.
 - **LayerNorms.** HSTU's have no learned scale or shift. Adding them ties here (+0.26), and v9 shows even that doesn't survive the recipe.
-- **Init.** HSTU's std 0.02 (0.018 for the item table, whose draws are cut at 2 std) is much smaller than v4-v7's 1/sqrt(256) = 0.0625. Scaling the item embeddings by sqrt(dim) brings them back to about 0.28 per feature, large next to each block's first output. v4-v7's init, which has no such scale, is clearly worse here; the gap was clear at epoch 50, so that run wasn't extended.
 - **Input LayerNorm.** Without it, the projection reads the raw residual stream, the wiring that collapses SASRec at 8 blocks (v5), and the loss turned NaN at epoch 16. A layer without the input LayerNorm does train with another stabilizer; each of these alone is enough (30 epochs, validation HR@10, against 0.3658 for v8):
 
   | No input LayerNorm, plus | Validation HR@10 at epoch 30 |
@@ -708,14 +712,14 @@ Dividing by n was expected to do nothing: n is the padded sequence length, a con
 
 **What stays ours.** v8 ends in a LayerNorm and keeps v7's loss (256 negatives per user, temperature 1). HSTU ends in L2 normalization instead, part of the training recipe that v9 adds. (HSTU trains with AdamW and no weight decay, which is the same as our Adam.)
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `b910df8`):** Time gaps are measured from `now_ts`; read these with v7's MovieLens caveats.
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; v7 at commit `2897e03`, v8 at `b910df8`):** Time gaps are measured from `now_ts`; read these with v7's MovieLens caveats.
 
-| Config | Test HR@10 | Test NDCG@10 |
-|--------|------------|--------------|
-| v7 (SASRec + relative bias) | **0.3656** | **0.2202** |
-| v8 (HSTU) | 0.3582 | 0.2154 |
+| Config | Val HR@10 | Test HR@10 | Test NDCG@10 |
+|--------|-----------|------------|--------------|
+| v7 (SASRec + relative bias) | 0.3942 | 0.3595 | 0.2158 |
+| v8 (HSTU) | 0.3913 | 0.3582 | 0.2154 |
 
-With the same loss, HSTU's layer is 0.7 points behind SASRec's block on test and 0.8 on validation (0.3913 against 0.3996), beyond the noise. About half a point of that is v7's init, not its block: started from the SASRec authors' init, v7 scores 0.3945 on validation and 0.3603 on test, which is 0.3 and 0.2 points ahead of v8, at the edge of the noise on validation and inside it on test ([DETAILS](DETAILS.md#v7-with-the-sasrec-authors-init)). Either way, the layer alone doesn't explain HSTU's results.
+With the same loss and the same inputs, the two layers tie: v7 is 0.13 points of HR@10 ahead on test and 0.29 on validation, at the edge of the noise between two single runs on validation and inside it on test (`compare.py`). So the layer alone doesn't explain HSTU's results. In v0.5.0, v7 was 0.7 points ahead. Most of that came from two things v7 no longer has: its larger init (moving to today's cost v7 0.4 points, 0.3656 to 0.3615) and the calendar date it could read through padding (hiding padding cost another 0.2, to 0.3595; [DETAILS](DETAILS.md#what-v050s-v7-could-read-through-padding)). Each is a single run.
 
 ## v9: HSTU's Training Recipe
 
@@ -749,23 +753,25 @@ HSTU's ML-20M setup uses 128 negatives. v9 uses 256, eSASRec's number and the on
 
 **v8's best details don't carry over.** Under the recipe (128 per position, epoch 70, same older runs as the table), SwishLayerNorm φ1 adds 0.06 points and learned LayerNorm scales cost 0.20, against +0.47 and +0.26 under v8's loss. So v9 keeps HSTU's SiLU and plain LayerNorms.
 
-**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; commit `b910df8`):** Time gaps are measured from `now_ts`; read these with v7's MovieLens caveats.
+**Results on ML-20M (8 blocks, dim 256, heads 8, 100 epochs, seed 42; v8 and v9 at commit `b910df8`, v7 + v9's recipe at `2597319`):** Time gaps are measured from `now_ts`; read these with v7's MovieLens caveats.
 
 | Config | Test HR@10 | Test NDCG@10 |
 |--------|------------|--------------|
 | v8 (HSTU, v8's loss) | 0.3582 | 0.2154 |
-| v9 (+ training recipe) | 0.3671 | 0.2243 |
-| v7 + v9's recipe | **0.3713** | **0.2259** |
+| v9 (+ training recipe) | 0.3671 | **0.2243** |
+| v7 + v9's recipe | **0.3675** | 0.2231 |
 
-The recipe adds 0.9 points to HSTU (1.3 on validation: 0.4047 against 0.3913). It isn't specific to HSTU: v7 trained the same way (`--negatives position --temperature 0.05 --l2-norm`) gains 0.6 on test and 0.8 on validation (it keeps its final LayerNorm, which v9 drops), and ends 0.4 points ahead of v9 on test and 0.3 on validation (0.4080 against 0.4047). That is close to the noise for single runs, so both ran with seeds 43 and 44 too:
+The recipe adds 0.9 points to HSTU (1.3 on validation: 0.4047 against 0.3913). It isn't specific to HSTU: v7 trained the same way (`--negatives position --temperature 0.05 --l2-norm`) gains 0.8 on test and 1.0 on validation (it keeps its final LayerNorm, which v9 drops), both beyond the noise, and ends level with v9 (0.4040 against 0.4047 on validation). A gap this small needs more than one seed to read, so both ran with seeds 42 to 46 (v9's seeds 42 to 44 in v0.5.0, every other run here at `2597319`):
 
-| 8 blocks, seeds 42 / 43 / 44 | Validation HR@10 | Test HR@10 | Test NDCG@10 |
-|------------------------------|------------------|------------|--------------|
-| v9 | 0.4047 / 0.4033 / 0.4049 | 0.3671 / 0.3674 / 0.3684 | 0.2243 / 0.2241 / 0.2248 |
-| v7 + v9's recipe | 0.4080 / 0.4082 / 0.4096 | 0.3713 / 0.3726 / 0.3726 | 0.2259 / 0.2282 / 0.2279 |
-| Gap of the means (points) | +0.43 | +0.45 | +0.29 |
+| 8 blocks, seeds 42 / 43 / 44 / 45 / 46 | Validation HR@10 | Test HR@10 | Test NDCG@10 |
+|----------------------------------------|------------------|------------|--------------|
+| v9 | 0.4047 / 0.4033 / 0.4049 / 0.4029 / 0.4041 | 0.3671 / 0.3674 / 0.3684 / 0.3671 / 0.3674 | 0.2243 / 0.2241 / 0.2248 / 0.2243 / 0.2244 |
+| v7 + v9's recipe | 0.4040 / 0.4045 / 0.4040 / 0.4045 / 0.4058 | 0.3675 / 0.3654 / 0.3672 / 0.3693 / 0.3684 | 0.2231 / 0.2224 / 0.2233 / 0.2247 / 0.2243 |
+| Mean, v9 | 0.4040 | 0.3675 | 0.2244 |
+| Mean, v7 + v9's recipe | 0.4046 | 0.3676 | 0.2236 |
+| Gap of the means (points) | +0.06 | +0.01 | -0.08 |
 
-Over three seeds each, SASRec's block with the recipe is ahead of HSTU's, slightly but beyond the noise for means of 3 (about 0.22 points of HR@10 and 0.16 of NDCG@10, [Reading the Metrics](#reading-the-metrics)); the validation NDCG@10 gap, +0.22, clears it too. v7 starts from v4-v7's own init, which without the recipe is worth half a point at v7 (v8). Under the recipe it isn't: started from the SASRec authors' init (one run, seed 42), v7 + v9's recipe scores 0.4087 on validation and 0.3728 on test, level with the runs above and 0.5 points ahead of v9's mean on test ([DETAILS](DETAILS.md#v7-with-the-sasrec-authors-init)). Drawing negatives per position costs time: about 310s per epoch for v9 against 255s for v8 on an A10, evaluation included.
+Over five seeds each, SASRec's block with the recipe and HSTU's are level: every gap is well inside the noise for means of 5 (about 0.21 points of HR@10 and 0.14 of NDCG@10, [Reading the Metrics](#reading-the-metrics)), and so is the validation NDCG@10 gap (-0.11). In v0.5.0, SASRec's block was 0.45 points ahead over three seeds, but it started from a larger init and could read the calendar date through padding ([DETAILS](DETAILS.md#what-v050s-v7-could-read-through-padding)). With both gone, and both layers starting their inputs the same way, the layer makes no difference here. Drawing negatives per position costs time: about 310s per epoch for v9 against 255s for v8 on an A10, evaluation included.
 
 ## v10: Depth
 
@@ -779,19 +785,19 @@ v10 runs v9 at 4, 8 and 16 blocks, as v5 does for SASRec. HSTU's ML-20M setup us
 
 To see whether depth helps HSTU's layer in particular, v7 also runs with v9's recipe at 8 and 16 blocks: `uv run python train_v7.py --device cuda --negatives position --temperature 0.05 --l2-norm`, plus `--blocks 16` for 16.
 
-**Results on ML-20M (dim 256, heads 8, 100 epochs, seed 42; v5 at commit `9bb88c6`, the others at `b910df8`):** v5 doesn't use time; the other two columns measure time gaps from `now_ts` (v7).
+**Results on ML-20M (dim 256, heads 8, 100 epochs, seed 42; v5 and v7 + v9's recipe at commit `2597319`, v9 at `b910df8`):** v5 doesn't use time; the other two columns measure time gaps from `now_ts` (v7).
 
 Test HR@10 / NDCG@10:
 
 | Blocks | v5 (SASRec) | v7 + v9's recipe | v9 (HSTU) |
 |--------|-------------|----------------|-----------|
-| 2 | 0.2888 / 0.1640 | | |
-| 4 | 0.3053 / 0.1756 | | 0.3483 / 0.2100 |
-| 8 | 0.3164 / 0.1847 | **0.3713 / 0.2259** | 0.3671 / 0.2243 |
-| 16 | 0.3251 / 0.1928 | **0.3833 / 0.2353** | 0.3777 / 0.2324 |
+| 2 | 0.2849 / 0.1630 | | |
+| 4 | 0.3053 / 0.1774 | | 0.3483 / 0.2100 |
+| 8 | 0.3201 / 0.1886 | 0.3675 / 0.2231 | 0.3671 / 0.2243 |
+| 16 | 0.3274 / 0.1942 | 0.3787 / 0.2320 | 0.3777 / 0.2324 |
 
 - **Depth helps HSTU.** v9 gains 1.9 points from 4 to 8 blocks and 1.1 from 8 to 16 (2.2 and 1.1 on validation), both beyond the noise. At 16 blocks its validation HR@10 had nearly stopped improving after epoch 80 (0.4149, then 0.4152 at epoch 100).
-- **SASRec stays slightly ahead.** With HSTU's bias and loss, SASRec's block is slightly ahead of HSTU at 8 blocks (over three seeds each, v9) and at 16: 0.6 points of HR@10 on test and on validation (0.4212 against 0.4152). On NDCG@10 it is ahead on test (0.29 points) and ties on validation (0.24). At 8 blocks the lead doesn't depend on v7's init (v9); at 16 we haven't checked.
+- **Depth helps SASRec's block as much.** With the recipe, v7 gains 1.1 points from 8 to 16 blocks, as v9 does. At 16 blocks the two are level: 0.10 points of HR@10 apart on test and 0.22 on validation (0.4175 against 0.4152), and 0.04 on NDCG@10 on both, all ties (`compare.py`). With HSTU's bias and loss, SASRec's block matches HSTU's at 8 blocks (over five seeds each, v9) and at 16.
 - **So HSTU's gains here come from its relative bias, its training recipe and depth, not from its layer.** Each of the three also works on SASRec.
 
 **HSTU's shape.** At 4 blocks, HSTU's 4 heads of 64 dimensions edged 8 heads of 32 (validation HR@10 0.3615 against 0.3588 at epoch 70, before time gaps were measured from "now"), a tie. At 8 blocks, 8 heads were clearly ahead (v8).

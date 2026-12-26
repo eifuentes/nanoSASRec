@@ -50,21 +50,21 @@ This drift is the same kind of noise as changing the seed, and no larger. After 
 
 ## Why embedding tables start small
 
-Every version starts its embedding tables small. On ML-1M the item table's std is 0.024 in v1-v3 (the SASRec authors' init) and 0.14 in v4; on ML-20M it is 0.06 in v5-v7 and 0.02 in v8+. PyTorch's default for `nn.Embedding` is N(0, 1). Here is `train_v4.py` with its two tables started there instead (ML-1M, 200 epochs, seed 42, full-catalog evaluation, on a Modal A10; the first row is v4's run from CURRICULUM v4, and the other three ran at commit `45e097d`):
+Every version starts its embedding tables small. The item table's std is 0.024 on ML-1M in v1-v3 (Glorot uniform, the SASRec authors' init) and 0.018 from v4 on (HSTU's, the same on every dataset); the position table's is about 0.09 in v4 (Xavier normal). PyTorch's default for `nn.Embedding` is N(0, 1). Here is `train_v4.py` with its two tables started there instead (ML-1M, 200 epochs, seed 42, full-catalog evaluation, on a Modal A10, commit `2597319`; the first row is v4's run from CURRICULUM v4):
 
 | `train_v4.py` on ML-1M | The two tables start at | Their learning rate | First-epoch loss | Val HR@10 | Test HR@10 |
 |------------------------|-------------------------|---------------------|------------------|-----------|------------|
-| v4 as written | N(0, 1/d), std 0.14 | 0.001 | 5.36 | 0.3167 | 0.2993 |
-| `big` | N(0, 1) | 0.001 | 17.44 | 0.2258 | 0.2175 |
-| `big-small-scores` | N(0, 1), divided by sqrt(d) wherever they are read | 0.001 | 5.83 | 0.2361 | 0.2280 |
-| `big-fast` | N(0, 1) | 0.007 | 13.39 | 0.3169 | 0.3003 |
+| v4 as written | std 0.018 (items), 0.09 (positions) | 0.001 | 5.05 | 0.3096 | 0.2954 |
+| `big` | N(0, 1) | 0.001 | 19.31 | 0.2354 | 0.2180 |
+| `big-small-scores` | N(0, 1), scaled back to v4's size wherever they are read | 0.001 | 5.53 | 0.2328 | 0.2260 |
+| `big-fast` | N(0, 1) | 0.001 × how much larger each table starts: 0.057 (items), 0.011 (positions) | 10.27 | 0.3070 | 0.2854 |
 
-N(0, 1) tables cost v4 9 points of validation HR@10 (`big`). Two things change when the tables start larger:
+N(0, 1) tables cost v4 7 points of validation HR@10 (`big`). Two things change when the tables start larger:
 
-- **The first scores are larger.** The model scores an item by a dot product with its embedding, so the scores start about 7 times larger, and the loss starts at 17 where guessing gives 5.55.
-- **The tables are slower to change.** Adam moves a weight by at most about the learning rate per step, however large the weight or its gradient (Kingma & Ba 2015). At learning rate 0.001, a table with std 1 needs at least 1,000 steps to move as far as its own spread: 21 of the run's 200 epochs. At std 0.14 it needs 141 steps, and at 0.024 it needs 24.
+- **The first scores are larger.** The model scores an item by a dot product with its embedding, so the scores start many times larger, and the loss starts at 19 where guessing gives 5.55.
+- **The tables are slower to change.** Adam moves a weight by at most about the learning rate per step, however large the weight or its gradient (Kingma & Ba 2015). At learning rate 0.001, a table with std 1 needs at least 1,000 steps to move as far as its own spread: 21 of the run's 200 epochs. At std 0.018 it needs 18 steps.
 
-The other two rows pull these apart. `big-small-scores` divides the tables by sqrt(d) wherever the model reads them, so it starts out like v4, with the same first scores and a loss near chance, but its tables are still large next to the optimizer's steps. It ends 8 points below v4. `big-fast` keeps the large first scores but gives the two tables a learning rate sqrt(d) ≈ 7 times higher, so they change as fast for their size as v4's do. It ends where v4 does. The cost comes from the slow tables, not the large first scores.
+The other two rows pull these apart. `big-small-scores` divides each table by how much larger it starts than v4's (about 57 times for the items, 11 for the positions) wherever the model reads it, so it starts out computing what v4 computes, with the same first scores and a loss near chance, but its tables are still large next to the optimizer's steps. It ends 8 points below v4 on validation. `big-fast` keeps the large first scores but multiplies each table's learning rate by the same factor, so the tables change as fast for their size as v4's do. It ends level with v4 on validation (0.3070 against 0.3096) and 1 point lower on test, where `big` is 7.4 points lower. The cost comes from the slow tables, not the large first scores. (v0.5.0 ran the same study on v4's earlier init, with a single factor of sqrt(d) for both tables, and found the same; commit `45e097d`.)
 
 v1 shows the same cost on the SASRec paper's protocol: more than 8 points of HR@10 ([CURRICULUM v1](CURRICULUM.md#v1-vanilla-sasrec--bce-loss)).
 
@@ -75,8 +75,9 @@ v1 shows the same cost on the SASRec paper's protocol: more than 8 points of HR@
 # Save as table_size.py in the repo root. It runs train_v4.py with both embedding tables started at N(0, 1),
 # PyTorch's default, in one of three ways:
 #   uv run python table_size.py big --device cuda                 # nothing else changes
-#   uv run python table_size.py big-small-scores --device cuda    # every read of a table is divided by sqrt(d)
-#   uv run python table_size.py big-fast --device cuda            # the tables' learning rate is multiplied by sqrt(d)
+#   uv run python table_size.py big-small-scores --device cuda    # every read of a table is scaled back down
+#   uv run python table_size.py big-fast --device cuda            # each table's learning rate is scaled up
+# Each table is scaled by how much larger it starts than v4's: about 57 times for the items, 11 for the positions.
 import sys
 
 import torch.nn as nn
@@ -86,25 +87,27 @@ import train_v4
 
 ARM = sys.argv.pop(1)
 assert ARM in ("big", "big-small-scores", "big-fast"), ARM
-sys.argv += ["--checkpoint-dir", f"checkpoints/table-size/{ARM}"]  # its own folder, so it never resumes a run of v4
-tables = []
+sys.argv += ["--checkpoint-dir", f"checkpoints/1.0.0/table-size/{ARM}"]  # its own folder: it never resumes a run of v4
+tables = []  # (weight, how many times larger than v4's it starts)
 build = train_v4.SASRec.__init__
 
 
 def build_with_big_tables(self, *args, **kwargs):
     build(self, *args, **kwargs)
     for table in (self.item_embedding_table, self.position_embedding_table):
+        times_larger = 1 / table.weight[1:].std().item()  # v4's std; row 0 of the items is the zero padding row
         nn.init.normal_(table.weight)  # N(0, 1)
         if table.padding_idx is not None:
             table.weight.data[table.padding_idx].zero_()
         if ARM == "big-small-scores":  # the model starts out computing what v4 computes
-            table.register_forward_hook(lambda module, args, output: output / output.size(-1) ** 0.5)
-        tables.append(table.weight)
+            table.register_forward_hook(lambda module, args, output, k=times_larger: output / k)
+        tables.append((table.weight, times_larger))
+        print(f"{ARM}: a table of {tuple(table.weight.shape)} starts {times_larger:.1f} times larger than v4's")
 
 
 def adam_with_fast_tables(params, lr, betas):
-    rest = [p for p in params if all(p is not table for table in tables)]
-    return Adam([{"params": tables, "lr": lr * tables[0].size(1) ** 0.5}, {"params": rest}], lr=lr, betas=betas)
+    rest = [p for p in params if all(p is not table for table, _ in tables)]
+    return Adam([{"params": [t], "lr": lr * k} for t, k in tables] + [{"params": rest}], lr=lr, betas=betas)
 
 
 train_v4.SASRec.__init__ = build_with_big_tables
@@ -115,9 +118,9 @@ train_v4.main()
 
 </details>
 
-## v7 with the SASRec authors' init
+## v7 with the SASRec authors' init, in v0.5.0
 
-v1-v3 start the way the SASRec authors' code does. v4-v7 draw every weight from one normal with std 1/sqrt(d) and don't scale the item embeddings ([CURRICULUM, Differences](CURRICULUM.md#differences)). The attention and feed-forward weights get the same std either way, so what differs is the embedding tables. On ML-1M the two score the same ([CURRICULUM v4](CURRICULUM.md#v4-implementation-refinements)). Here is v7 on ML-20M started each way (8 blocks, 100 epochs, seed 42, one run each on a Modal A10; the first row is the release run at commit `b910df8`, and the second ran at `da1f647`):
+This section is a record of v0.5.0, and the study behind v1.0.0's change to v4-v7's init. In v0.5.0, v1-v3 started the way the SASRec authors' code does, and v4-v7 drew every weight from one normal with std 1/sqrt(d) and didn't scale the item embeddings. From v1.0.0 on, v4-v7 start their embeddings the way HSTU does ([CURRICULUM, Differences](CURRICULUM.md#differences)). The attention and feed-forward weights get the same std either way, so what differs is the embedding tables. On ML-1M the two score the same ([CURRICULUM v4](CURRICULUM.md#v4-implementation-refinements)). Here is v7 on ML-20M started each way (8 blocks, 100 epochs, seed 42, one run each on a Modal A10; the first row is the release run at commit `b910df8`, and the second ran at `da1f647`):
 
 | v7 on ML-20M | Item table starts at | Items go in at | Position table starts at | Val HR@10 | Val NDCG@10 | Test HR@10 | Test NDCG@10 |
 |--------------|----------------------|----------------|--------------------------|-----------|-------------|------------|--------------|
@@ -128,7 +131,7 @@ The authors' init ends 0.5 points of HR@10 behind on both validation and test. T
 
 The second row starts v7 the way v1-v3 start: both embedding tables and every linear weight are drawn Glorot uniform, and the item embeddings are multiplied by sqrt(d) going in. The relative bias tables, which v1-v3 lack, start as in v7. So two things differ: the item table, which the scores read, starts 7 times smaller, and the items go in at twice the size of the positions, where v7 has them equal. We haven't tested which of the two matters.
 
-Half a point matters when v7 is compared with HSTU. v8, HSTU's layer with v7's loss, scores 0.3913 on validation and 0.3582 on test. That is 0.8 and 0.7 points behind v7 as written, and 0.3 and 0.2 behind v7 with the authors' init, at the edge of the noise on validation and inside it on test.
+Half a point matters when v7 is compared with HSTU. v8, HSTU's layer with v7's loss, scores 0.3913 on validation and 0.3582 on test. That is 0.8 and 0.7 points behind v7 as written in v0.5.0, and 0.3 and 0.2 behind v7 with the authors' init, at the edge of the noise on validation and inside it on test. On v1.0.0's code, where v7 starts its embeddings as HSTU does and can't read the date through padding (below), the two tie ([CURRICULUM v8](CURRICULUM.md#v8-hstu)).
 
 Under v9's recipe (`--negatives position --temperature 0.05 --l2-norm`), where SASRec's block leads HSTU's by 0.45 points over three seeds, the gap between the two inits goes away. Here is the same script with those three flags, one run at commit `06cf12e`, against the release runs at `b910df8` (8 blocks, 100 epochs):
 
@@ -141,13 +144,15 @@ Under v9's recipe (`--negatives position --temperature 0.05 --l2-norm`), where S
 
 The authors' init lands within 0.15 points of v7 as written on every metric, a tie, and next to the mean of its three seeds. It is 0.5 points of test HR@10 and 0.3 of NDCG@10 ahead of v9's mean, beyond the noise for one run against a mean of three (about 0.26 points of HR@10). So under the recipe, the lead of SASRec's block over HSTU's doesn't come from v4-v7's init. On validation the authors' init was ahead early (0.35 points at epoch 10, 0.18 at epoch 50) and within 0.1 from epoch 60 on. We haven't tested why the recipe removes the gap.
 
-v4-v7's init isn't better everywhere: on HSTU's layer it is 0.9 points behind HSTU's own init ([CURRICULUM v8](CURRICULUM.md#v8-hstu)).
+v0.5.0's v4-v7 init wasn't better everywhere: on HSTU's layer it was 0.9 points behind HSTU's own init (validation, epoch 50, commit `70056a2`). Together with the half point above, that made the case for one init for both layers in v1.0.0.
 
 <details>
 <summary>The script that produced the second row</summary>
 
+It patches v0.5.0's code: run it at commit `da1f647`. On v1.0.0's code, which already multiplies the item embeddings by sqrt(d), it would scale them twice.
+
 ```python
-# Save as authors_init.py in the repo root. It runs train_v7.py with the SASRec authors' init in place of v4-v7's:
+# Save as authors_init.py in the repo root, at commit da1f647. It runs train_v7.py with the SASRec authors' init in place of v4-v7's:
 #   uv run python authors_init.py --dataset ml-20m --device cuda
 import sys
 
@@ -189,15 +194,24 @@ train_v7.main()
 
 </details>
 
-## A stray weight in the v4-v7 init
+## What v0.5.0's v7 could read through padding
 
-v4-v7 draw their starting weights with `nn.init.trunc_normal_(weight, std=1/sqrt(d))` and leave the cutoffs at their defaults, -2 and 2. Those are absolute values, 14 std out at dim 50 and 32 at dim 256, so nothing is cut and the weights are a plain normal, with one exception. The function turns a uniform draw into a normal one, and about one float32 draw in 20 million is exactly the lowest value the uniform can take. That draw maps to minus infinity and is clamped to the lower cutoff, so the weight starts at exactly -2.
+A history shorter than the model's input is filled on the left with item 0, and its timestamps with 0. In v0.5.0, attention in v1-v7 hid only later positions, so the items of a short history attended to that padding. On its own that is harmless: on ML-1M over seeds 42, 43 and 44, v4 with padding visible and hidden tie (validation HR@10 0.3122 against 0.3135, test 0.3013 against 0.2998, means of three). But v7's time bias reads each key's timestamp:
 
-An ML-20M model has about 10 million weights, so a run has a bit less than an even chance of starting with one such weight. At seed 42, every v5-v7 run in `sweep.sh` does (they share one random stream), usually in the item embedding table. ML-1M models are about 50 times smaller, and v4's run has none.
+- It looks up the gap between "now" and each position's timestamp. For a padding position that gap is now - 0, the date itself, which lands in time bucket 68 (before 2003-03-04), 69 (until 2014-10-27) or 70 (after). No gap between two real ratings reaches those buckets.
+- So v7 learned three bias rows that told it roughly which decade a short history came from: 80.6% of ML-20M's test users. v8+ never saw it, because HSTU's attention hides padding.
+- It didn't leak the held-out item, and "now" is a legitimate input. But it was accidental, undocumented, and only one side of the SASRec-against-HSTU comparison had it.
 
-We found no effect on the results. By the end of training the weight no longer stands out: in the release run of v7 it ends at -2.66, by which time the item embeddings' std has grown from 0.06 to 1.1, and in the seed-43 run of v7 with v9's recipe it ends at -0.27. Of the three seeds of v7 with v9's recipe, 42 and 43 start with a stray weight and 44 doesn't; their test HR@10 is 0.3713, 0.3726 and 0.3726.
+Scoring two 8-block v7 checkpoints again on the test set with those three rows replaced by their mean (trained at commit `0ac6bb1`, on v1.0.0's init with padding still visible):
 
-The call stays as it is in 0.5.0 because the v4-v7 results were trained with it, and changing it would change every starting weight; 1.0 replaces this init ([CURRICULUM](CURRICULUM.md#differences)). v8+ use HSTU's init, which doesn't have this case.
+| Run | Test HR@10 as trained | Without the date signal | Change |
+|---|---|---|---|
+| v7 | 0.3614 | 0.3588 | -0.26 points |
+| v7 + v9's recipe | 0.3732 | 0.3698 | -0.34 points |
+
+Users with a full history are unchanged. This is an upper bound: the models were trained with the signal and scored without it. Visible padding also told v7 how short a history was, which hiding it removes too. Plain v7 retrained with padding hidden (commit `2897e03`) scores 0.3595 on test and 0.3942 on validation, against 0.3615 and 0.3971 with padding visible: 0.2 points for both signals together, a tie between two single runs. HSTU still knows how short a history is, because v8+ count positions forward from each user's oldest item.
+
+From v1.0.0 on, attention hides padding in every version, as the SASRec authors' code and HSTU do: no position attends to a padding position, and every position still attends to itself ([CURRICULUM v1](CURRICULUM.md#v1-vanilla-sasrec--bce-loss)). The filler timestamp is never read.
 
 ## Biases and the output projection in attention
 

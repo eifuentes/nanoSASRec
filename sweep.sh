@@ -46,11 +46,13 @@ NEW=(
     "python -u train_v7.py --dataset ml-20m --blocks 16 $V9_LOSS $CKPT"
     "$V5 --blocks 16 --epochs 100 --eval-every 10"
     "$V5 --blocks 16 --epochs 100 --eval-every 10 $V5_AUTHORS"
-    # v7 with v9's recipe at 8 blocks. Seeds 43 and 44 measure the seed-to-seed noise that compare.py's
-    # --seed-std takes, and settle the comparison with v9 on the mean of 3 seeds (CURRICULUM, Reading the Metrics)
+    # v7 with v9's recipe at 8 blocks. Seeds 43 to 46 measure the seed-to-seed noise that compare.py's
+    # --seed-std takes, and settle the comparison with v9 on the mean of 5 seeds (CURRICULUM, Reading the Metrics)
     "python -u train_v7.py --dataset ml-20m $V9_LOSS $CKPT"
     "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed 43 $CKPT"
     "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed 44 $CKPT"
+    "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed 45 $CKPT"
+    "python -u train_v7.py --dataset ml-20m $V9_LOSS --seed 46 $CKPT"
     # v7, and what each piece of its bias is worth (CURRICULUM v7)
     "python -u train_v7.py --dataset ml-20m $CKPT"
     "python -u train_v7.py --dataset ml-20m --rel-time-bias none $CKPT"
@@ -74,16 +76,19 @@ NEW=(
 
 # Carried over from v0.5.0, seed 42 unless noted. v8-v10 run HSTU's layer, which starts and trains
 # exactly as it did in v0.5.0, so these weren't rerun for 1.0.0: their results come from the v0.5.0
-# runs, whose checkpoints are in checkpoints/0.5.0. Launched from here, they train again from scratch.
+# runs, whose checkpoints are in checkpoints/0.5.0. Seeds 45 and 46 of v9 are new in 1.0.0, for the
+# mean of 5 seeds, and are in checkpoints/1.0.0. Launched from here, they all train again from scratch.
 CARRIED=(
     # v10: HSTU at 16 and 4 blocks
     "python -u train_v9.py --dataset ml-20m --blocks 16 $CKPT"
     "python -u train_v9.py --dataset ml-20m --blocks 4 $CKPT"
-    # v8 and v9 at 8 blocks, and seeds 43 and 44 of v9 for the mean of 3 seeds
+    # v8 and v9 at 8 blocks, and seeds 43 to 46 of v9 for the mean of 5 seeds
     "python -u train_v8.py --dataset ml-20m $CKPT"
     "python -u train_v9.py --dataset ml-20m $CKPT"
     "python -u train_v9.py --dataset ml-20m --seed 43 $CKPT"
     "python -u train_v9.py --dataset ml-20m --seed 44 $CKPT"
+    "python -u train_v9.py --dataset ml-20m --seed 45 $CKPT"
+    "python -u train_v9.py --dataset ml-20m --seed 46 $CKPT"
 )
 
 COMMANDS=("${NEW[@]}")

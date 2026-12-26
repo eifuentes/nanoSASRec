@@ -197,7 +197,7 @@ train_v7.main()
 
 ## What v0.5.0's v7 could read through padding
 
-A history shorter than the model's input is filled on the left with item 0, and its timestamps with 0. In v0.5.0, attention in v1-v7 hid only later positions, so the items of a short history attended to that padding. On its own that is harmless: on ML-1M over seeds 42, 43 and 44, v4 with padding visible and hidden tie (validation HR@10 0.3122 against 0.3135, test 0.3013 against 0.2998, means of three, on a MacBook at commit `637b8c1`; the seed std of test HR@10 is about 0.3 points). But v7's time bias reads each key's timestamp:
+A history shorter than the model's input is filled on the left with item 0, and its timestamps with 0. In v0.5.0, attention in v1-v7 hid only later positions, so the items of a short history attended to that padding. On its own that is harmless: on ML-1M over seeds 42, 43 and 44, v4 with padding visible and hidden tie (validation HR@10 0.3122 against 0.3135, test 0.3013 against 0.2998, means of three, on a MacBook at commit `637b8c1`, the hidden runs with the mask patched in; the seed std of test HR@10 is about 0.3 points). But v7's time bias reads each key's timestamp:
 
 - It looks up the gap between "now" and each position's timestamp. For a padding position that gap is now - 0, the date itself, which lands in time bucket 68 (before 2003-03-04), 69 (until 2014-10-27) or 70 (after). No gap between two real ratings reaches those buckets.
 - So v7 learned three bias rows that told it roughly which decade a short history came from: 80.6% of ML-20M's test users. v8+ never saw it, because HSTU's attention hides padding.
@@ -217,7 +217,7 @@ Users with a full history are unchanged. For the date alone this is an upper bou
 | v7 | 0.3615 | 0.3595 | -0.20 points |
 | v7 + v9's recipe | 0.3732 | 0.3675 | -0.57 points |
 
-For plain v7 that is a tie between two single runs (-0.29 on validation, 0.3971 to 0.3942; the hidden run is at commit `eecfed9`). For v7 + v9's recipe it is beyond the noise, and more than the date rows account for; its other four seeds, all with padding hidden, score 0.3654 to 0.3693, below every run we have with padding visible (0.3713 to 0.3732, over three seeds and three inits). We haven't measured what the rest is. HSTU still reads a history's length directly: v8+ count positions forward from each user's oldest item, so the last item's position is the length. v7 counts back from the newest item, so only the oldest item's position says it.
+For plain v7 that is a tie between two single runs (-0.29 on validation, 0.3971 to 0.3942; the hidden runs are at commits `eecfed9` and `2597319`). For v7 + v9's recipe it is beyond the noise, and more than the date rows account for; its other four seeds, all with padding hidden, score 0.3654 to 0.3693, below every run we have with padding visible (0.3713 to 0.3732, over three seeds and three inits). We haven't measured what the rest is. HSTU still reads a history's length directly: v8+ count positions forward from each user's oldest item, so the last item's position is the length. v7 counts back from the newest item, so only the oldest item's position says it.
 
 From v1.0.0 on, attention hides padding in every version, as the SASRec authors' code and HSTU do: no item attends to a padding position. In SASRec's softmax attention a padding position still attends to itself, so its row isn't empty ([CURRICULUM v1](CURRICULUM.md#v1-vanilla-sasrec--bce-loss)); in HSTU it attends to nothing. Either way the filler timestamp reaches no output.
 

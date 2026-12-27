@@ -595,6 +595,16 @@ def main():
     parser.add_argument("--device", type=str, default="cpu", help="Device to run computation")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
     args = parser.parse_args()
+    # A flag outside its range would fail later with an unrelated error (a division by zero, a tensor shape
+    # that doesn't fit) or train nothing, so stop here with a message that names it (parser.error prints it
+    # and exits). --max-len needs one item to read and one to predict.
+    minimums = {"batch_size": 1, "max_len": 2, "dim": 1, "heads": 1, "topk": 1, "eval_every": 1}
+    for name, minimum in minimums.items():
+        if getattr(args, name) < minimum:
+            parser.error(f"--{name.replace('_', '-')} must be {minimum} or more, got {getattr(args, name)}")
+    # each attention head gets dim / heads of the embedding's dimensions
+    if args.dim % args.heads:
+        parser.error(f"--dim must be divisible by --heads, got --dim {args.dim} and --heads {args.heads}")
 
     # set seed across python, numpy, and torch
     set_seed(args.seed)
@@ -609,6 +619,15 @@ def main():
     # Load pre-processed dataset with train, validation, test splits
     user_train, user_valid, user_test, num_users, num_items, item_id_map = load_data(args.data_dir, args.dataset)
     print("Dataset Lengths:", len(user_train), len(user_valid), len(user_test))
+    if args.batch_size > num_users:  # a batch is that many distinct users
+        parser.error(f"--batch-size {args.batch_size} is more than the {num_users:,} users to draw a batch from")
+    # each user's negatives are max_len - 1 distinct items from outside their training history
+    fewest_unseen = num_items - max(len(set(items)) for items in user_train.values())
+    if args.max_len - 1 > fewest_unseen:
+        parser.error(
+            f"--max-len must be {fewest_unseen + 1:,} or less on this data: a user's negatives are max_len - 1 "
+            f"distinct items they haven't rated, and one user has only {fewest_unseen:,}, got {args.max_len}"
+        )
     # load titles for future demos
     titles = load_item_titles(args.data_dir, args.dataset, item_id_map)
 

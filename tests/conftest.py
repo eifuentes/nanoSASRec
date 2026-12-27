@@ -8,9 +8,9 @@ import pytest
 from data import DATA_VERSION, split_sequence
 
 
-def write_split(root, num_items, split="train-valid-test"):
-    """Write a 16-user split in the format data.py writes, with timestamps for v7+."""
-    rng = random.Random(0)
+def write_split(root, num_items, split="train-valid-test", seed=0):
+    """Write a 16-user split in the format data.py writes, with timestamps for v7+. Another seed gives other histories."""
+    rng = random.Random(seed)
     parts = ("user_train", "user_valid", "user_test")
     dataset = {key: {} for key in parts}
     dataset.update({f"{key}_timestamps": {} for key in parts})
@@ -42,6 +42,12 @@ def tiny_data_dir(tmp_path):
 def tiny_data_dir_with_split(tmp_path):
     """tiny_data_dir cut another way: call it with a data.py --split name."""
     return lambda split: write_split(tmp_path / split, num_items=40, split=split)
+
+
+@pytest.fixture
+def other_tiny_data_dir(tmp_path):
+    """tiny_data_dir with other histories: the same users and catalog, so a model trained on one loads on the other."""
+    return write_split(tmp_path / "other", num_items=40, seed=1)
 
 
 @pytest.fixture

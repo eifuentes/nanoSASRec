@@ -248,6 +248,89 @@ def test_the_loss_a_script_prints_is_its_loss_written_out_another_way(
     assert printed == pytest.approx(sum(losses) / len(losses), abs=2e-4)
 
 
+V6_ON = EVERY_SCRIPT[4:]
+OUT_OF_RANGE = [
+    (EVERY_SCRIPT, ["--eval-every", "0"], "--eval-every must be 1 or more, got 0"),
+    (EVERY_SCRIPT, ["--batch-size", "0"], "--batch-size must be 1 or more, got 0"),
+    (EVERY_SCRIPT, ["--batch-size", "17"], "--batch-size 17 is more than the 16 users"),
+    (EVERY_SCRIPT, ["--max-len", "1"], "--max-len must be 2 or more, got 1"),
+    (EVERY_SCRIPT, ["--dim", "50", "--heads", "8"], "--dim must be divisible by --heads, got --dim 50 and --heads 8"),
+    (EVERY_SCRIPT, ["--heads", "0"], "--heads must be 1 or more, got 0"),
+    (EVERY_SCRIPT, ["--topk", "0"], "--topk must be 1 or more, got 0"),
+    (EVERY_SCRIPT[1:], ["--num-negatives", "0"], "--num-negatives must be 1 or more, got 0"),
+    (["train_v3"], ["--t", "1.5"], "--t must be from 0 to 1, got 1.5"),
+    (["train_v3"], ["--t", "-0.5"], "--t must be from 0 to 1, got -0.5"),
+    # 150 items and at most 12 training items per user: v1 can draw 138 distinct negatives, enough for a window of 139
+    (["train_v1"], ["--max-len", "140"], "--max-len must be 139 or less on this data"),
+    (V6_ON, ["--min-train-items", "50"], "--batch-size 4 is more than the 0 users"),
+]
+
+
+@pytest.mark.parametrize(
+    "script, flags, message",
+    [(script, flags, message) for scripts, flags, message in OUT_OF_RANGE for script in scripts],
+)
+def test_a_flag_outside_its_range_stops_with_a_message_that_names_it(
+    script, flags, message, small_data_dir, tmp_path, monkeypatch, capsys
+):
+    # Each of these used to end in a ZeroDivisionError, a tensor shape error or an IndexError, or to run
+    # to the end having trained nothing (a loss of 0 with no negatives; a negative gBCE beta with --t above 1).
+    argv = [f"{script}.py", "--dataset", "ml-1m", "--data-dir", str(small_data_dir), "--device", "cpu"]
+    argv += ["--dim", "16", "--blocks", "1", "--heads", "2", "--max-len", "8", "--batch-size", "4", "--epochs", "1"]
+    if script not in ("train_v1", "train_v2", "train_v3"):  # v4+ save checkpoints
+        argv += ["--checkpoint-dir", str(tmp_path / "ckpt")]
+    monkeypatch.setattr(sys, "argv", argv + flags)  # a flag given twice keeps its last value
+    with pytest.raises(SystemExit) as stopped:
+        importlib.import_module(script).main()
+    assert stopped.value.code == 2  # argparse's exit code for a bad command line
+    assert f"{script}.py: error: {message}" in capsys.readouterr().err
+
+
+def test_v1_trains_at_the_longest_window_its_negatives_allow(small_data_dir, monkeypatch, capsys):
+    # --max-len 139 draws 138 distinct negatives per user, all the unseen items the user with 12 training
+    # items has. A batch of all 16 users is sure to draw that user.
+    argv = ["train_v1.py", "--dataset", "ml-1m", "--data-dir", str(small_data_dir), "--device", "cpu"]
+    argv += [
+        "--dim",
+        "16",
+        "--blocks",
+        "1",
+        "--heads",
+        "2",
+        "--batch-size",
+        "16",
+        "--epochs",
+        "1",
+        "--eval-every",
+        "1",
+    ]
+    monkeypatch.setattr(sys, "argv", argv + ["--max-len", "139"])
+    importlib.import_module("train_v1").main()
+    assert re.search(r"Avg loss: [\d.]+", capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("script", EVERY_SCRIPT)
+def test_the_smallest_values_the_flags_accept_train_and_evaluate(
+    script, small_data_dir, tmp_path, monkeypatch, capsys
+):
+    # the edge of each range: a window of 2 (one item read, one predicted), one head, one negative, a batch
+    # of every user, top 1
+    argv = [f"{script}.py", "--dataset", "ml-1m", "--data-dir", str(small_data_dir), "--device", "cpu"]
+    argv += ["--dim", "1", "--blocks", "1", "--heads", "1", "--max-len", "2", "--batch-size", "16"]
+    argv += ["--epochs", "1", "--eval-every", "1", "--topk", "1"]
+    if script != "train_v1":  # v1 always uses one negative
+        argv += ["--num-negatives", "1"]
+    if script == "train_v3":
+        argv += ["--t", "1"]
+    if script not in ("train_v1", "train_v2", "train_v3"):
+        argv += ["--checkpoint-dir", str(tmp_path / "ckpt")]
+    monkeypatch.setattr(sys, "argv", argv)
+    importlib.import_module(script).main()
+    out = capsys.readouterr().out
+    assert math.isfinite(float(re.search(r"Avg loss: ([-\d.naif]+)", out).group(1)))
+    assert "Test metrics: HR@1:" in out
+
+
 @pytest.mark.parametrize("split", ["train-test", "train"])
 @pytest.mark.parametrize("script", ["train_v6.py", "train_v7.py", "train_v8.py", "train_v9.py", "train_v11.py"])
 def test_scripts_skip_what_the_split_leaves_out(

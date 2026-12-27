@@ -100,10 +100,8 @@ def load_run(run_dir: str, num_items: int, device: torch.device) -> Tuple[torch.
     args = argparse.Namespace(**state["args"])
     script = os.path.basename(os.path.normpath(run_dir)).split("-")[0]  # e.g. train_v9-ml-20m-seed42-...
     model = build_model(script, args, num_items)
-    # weights saved under another weights_version, or with a removed argument at another value, would
-    # load without error and score wrong
+    # weights saved under another weights_version would load without error and score wrong
     checkpoint.check_weights_version(paths[-1], state, model)
-    checkpoint.check_removed_args(paths[-1], state["args"])
     model.load_state_dict(state["model"])
     print(f"Loaded {paths[-1]} ({state['epoch']} epochs)")
     return model.to(device).eval(), args, script

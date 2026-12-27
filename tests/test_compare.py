@@ -78,57 +78,18 @@ def test_compare_reproduces_each_runs_own_test_metrics(a, b, tiny_data_dir, tmp_
     assert float(printed["HR"][2]) == pytest.approx(100 * (hr_a - hr_b), abs=0.011)
 
 
-def _forget_weights_version(run_dir, **saved_args):
-    """Rewrite a run's checkpoints the way 0.5.0 saved them, with no weights version. saved_args changes
-    or adds saved arguments; None removes one."""
-    for path in run_dir.glob("epoch_*.pt"):
+def test_compare_refuses_a_run_saved_under_another_version_of_its_model(tiny_data_dir, tmp_path, monkeypatch, capsys):
+    # A checkpoint from before 1.0.0 records no weights version. A v7 run from then loads into today's
+    # model without error (v4-v7 now scale their item embeddings and hide padding), and would be scored wrong.
+    old_v7, _, _ = train("train_v7.py", [], tiny_data_dir, tmp_path / "a", monkeypatch, capsys)
+    new_v8, _, _ = train("train_v8.py", [], tiny_data_dir, tmp_path / "b", monkeypatch, capsys)
+    for path in old_v7.glob("epoch_*.pt"):
         state = torch.load(path, weights_only=False)
         del state["weights_version"]
-        for name, value in saved_args.items():
-            state["args"].pop(name) if value is None else state["args"].update({name: value})
         torch.save(state, path)
-
-
-def test_compare_refuses_a_run_saved_under_another_version_of_its_model(tiny_data_dir, tmp_path, monkeypatch, capsys):
-    # A v7 run from before v4-v7 scaled their item embeddings and hid padding in attention loads into
-    # today's model without error and would be scored wrong. An HSTU run from then is still good: HSTU's
-    # layer computes what it did.
-    old_v7, _, _ = train("train_v7.py", [], tiny_data_dir, tmp_path / "a", monkeypatch, capsys)
-    old_v9, _, _ = train("train_v9.py", [], tiny_data_dir, tmp_path / "b", monkeypatch, capsys)
-    new_v8, _, _ = train("train_v8.py", [], tiny_data_dir, tmp_path / "c", monkeypatch, capsys)
-    _forget_weights_version(old_v7)
-    _forget_weights_version(old_v9)
-    argv = ["compare.py", "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)]
-    monkeypatch.setattr(sys, "argv", argv + [str(old_v9), str(new_v8)])
-    runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
-    assert "HR@10" in capsys.readouterr().out
-    monkeypatch.setattr(sys, "argv", argv + [str(old_v7), str(old_v9)])
-    with pytest.raises(ValueError, match="weights version 0.5.0, and this model's weights last changed in 1.0.0"):
-        runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
-
-
-@pytest.mark.parametrize(
-    "saved_args, message",
-    [
-        # 0.5.0's train_v8.py --init sasrec: weights this code can't draw, under arguments it would accept
-        (dict(init="sasrec"), "an argument this code no longer has \\(init: 'sasrec'\\)"),
-        # before 0.5.0 (no --min-train-items yet), HSTU measured its time gaps another way
-        (
-            dict(min_train_items=None),
-            "weights version 0.4.0 or earlier, and this model's weights last changed in 0.5.0",
-        ),
-    ],
-    ids=["init-sasrec", "before-0.5.0"],
-)
-def test_compare_refuses_an_hstu_run_this_code_would_score_wrong(
-    saved_args, message, tiny_data_dir, tmp_path, monkeypatch, capsys
-):
-    old_v8, _, _ = train("train_v8.py", [], tiny_data_dir, tmp_path / "a", monkeypatch, capsys)
-    new_v9, _, _ = train("train_v9.py", [], tiny_data_dir, tmp_path / "b", monkeypatch, capsys)
-    _forget_weights_version(old_v8, **saved_args)
-    argv = ["compare.py", str(old_v8), str(new_v9), "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)]
+    argv = ["compare.py", str(old_v7), str(new_v8), "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)]
     monkeypatch.setattr(sys, "argv", argv)
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=r"weights version none \(before 1.0.0\)"):
         runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
 
 

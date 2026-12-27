@@ -843,8 +843,8 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
                 "default changed or the code is newer than the checkpoint. Delete its run directory or "
                 "pass a new --checkpoint-dir to start fresh."
             )
-        # a checkpoint with no version was saved by 0.5.0 or earlier, before checkpoints recorded one
-        saved_version = state.get("weights_version", "0.5.0")
+        # checkpoints record a version since 1.0.0, so one without is older
+        saved_version = state.get("weights_version", "none (before 1.0.0)")
         if saved_version != WEIGHTS_VERSION:
             raise ValueError(
                 f"{path} was saved under weights version {saved_version}, and this model's weights last changed "

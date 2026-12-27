@@ -36,22 +36,6 @@ import torch
 
 from sasrec import get_git_sha
 
-# The weights version of a checkpoint that records none: 0.5.0 was the last release whose
-# checkpoints didn't. HSTU's weights haven't changed since, so its 0.5.0 runs still load.
-UNVERSIONED = "0.5.0"
-# Releases before 0.5.0 recorded no version either, and their models computed something else (HSTU
-# measured its time gaps from each position's own item). Their scripts had no --min-train-items,
-# which every v6+ script gained in 0.5.0, so its absence from the saved arguments marks them.
-BEFORE_UNVERSIONED = "0.4.0 or earlier"
-
-# Arguments an earlier release had and this one removed, each with the one value this code still
-# computes. A checkpoint saved with that value is the same run as today's; with any other value it
-# is a model this code can't build.
-REMOVED_ARGS = {
-    # train_v8.py --init, removed in 1.0.0: HSTU's own init is the only one left
-    "init": "hstu",
-}
-
 # Arguments that don't change the weights a run produces, so they are left out of
 # the run name. Leaving out --epochs means a finished run can be extended by
 # re-running it with a larger --epochs (the learning rate is constant). --data-dir says
@@ -119,7 +103,7 @@ def save(directory: str, epoch: int, model: torch.nn.Module, optimizer: torch.op
     state = {
         "epoch": epoch,
         "model": model.state_dict(),
-        "weights_version": getattr(model, "weights_version", UNVERSIONED),  # checked by resume() and compare.py
+        "weights_version": model.weights_version,  # checked by resume() and compare.py
         "git_sha": get_git_sha(),  # the commit that saved this file. Nothing checks it: it is here to be read
         "optimizer": optimizer.state_dict(),
         "rng": _rng_state(),
@@ -178,13 +162,11 @@ def check_weights_version(path: str, state: dict, model: torch.nn.Module):
     A model's weights_version names the release in which a code change last made saved weights
     compute something else, or start from another init (sasrec/model/sasrec.py). Neither the run
     name nor the saved arguments change with the code, so without this check a checkpoint from
-    before that release would be resumed, or scored by compare.py, without error. A checkpoint
-    with no version counts as UNVERSIONED, or as older when its arguments show it is (BEFORE_UNVERSIONED).
+    before that release would be resumed, or scored by compare.py, without error. Checkpoints
+    record a version since 1.0.0, so one without is older and refused too.
     """
-    saved = state.get("weights_version")
-    if saved is None:
-        saved = UNVERSIONED if "min_train_items" in state.get("args", {}) else BEFORE_UNVERSIONED
-    current = getattr(model, "weights_version", UNVERSIONED)
+    saved = state.get("weights_version", "none (before 1.0.0)")
+    current = model.weights_version
     if saved != current:
         raise ValueError(
             f"{path} was saved under weights version {saved}, and this model's weights last changed in "
@@ -193,38 +175,18 @@ def check_weights_version(path: str, state: dict, model: torch.nn.Module):
         )
 
 
-def check_removed_args(path: str, saved: dict):
-    """Raise if `path` was saved with a removed argument (REMOVED_ARGS) at a value this code can't build.
-
-    resume() catches this by comparing the saved arguments with the script's own. compare.py has no
-    script arguments to compare with, so it calls this.
-    """
-    stale = {k: saved[k] for k in REMOVED_ARGS if k in saved and saved[k] != REMOVED_ARGS[k]}
-    if stale:
-        details = ", ".join(f"{k}: {v!r}" for k, v in sorted(stale.items()))
-        raise ValueError(
-            f"{path} was saved with an argument this code no longer has ({details}), so its weights belong to "
-            "a model this code can't build. Check out the code that trained it."
-        )
-
-
 def _check_same_args(path: str, saved: dict, current: dict):
     """Raise if `path` was saved with arguments that change the weights and differ from the current ones.
 
     That covers an argument whose value changed and one the script no longer has: a checkpoint
     from an older version of the code may have trained a different model under the same run name.
-    A removed argument is fine when it was saved with the value this code still computes (REMOVED_ARGS).
     """
     changed = {
         k: (saved[k], current[k])
         for k in saved.keys() & current.keys()
         if k not in ARGS_EXCLUDED_FROM_RUN_HASH and saved[k] != current[k]
     }
-    removed = sorted(
-        k
-        for k in saved.keys() - current.keys()
-        if k not in ARGS_EXCLUDED_FROM_RUN_HASH and not (k in REMOVED_ARGS and saved[k] == REMOVED_ARGS[k])
-    )
+    removed = sorted(k for k in saved.keys() - current.keys() if k not in ARGS_EXCLUDED_FROM_RUN_HASH)
     if changed or removed:
         details = [f"{k}: {old!r} -> {new!r}" for k, (old, new) in sorted(changed.items())]
         details += [f"{k}: {saved[k]!r} -> no longer an argument" for k in removed]

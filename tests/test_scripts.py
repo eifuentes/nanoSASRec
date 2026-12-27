@@ -328,12 +328,11 @@ def test_every_copy_of_a_version_agrees_and_names_a_release():
     data = versions("DATA_VERSION", "data.py", "sasrec/dataset.py", *(f"train_v{v}.py" for v in (1, 2, 3, 4)))
     sasrec = versions("WEIGHTS_VERSION", "train_v4.py") | versions("weights_version", "sasrec/model/sasrec.py")
     hstu = versions("weights_version", "sasrec/model/hstu.py")
-    unversioned = versions("UNVERSIONED", "sasrec/checkpoint.py")
     # pyproject.toml and CITATION.cff both state the package's version
     package = versions("version", "pyproject.toml") | {
         re.search(r'^version: "(.+)"', (REPO / "CITATION.cff").read_text(), re.MULTILINE).group(1)
     }
-    for copies in (data, sasrec, hstu, unversioned, package):
+    for copies in (data, sasrec, hstu, package):
         assert len(copies) == 1 and re.fullmatch(r"\d+\.\d+\.\d+", copies.pop())
 
 

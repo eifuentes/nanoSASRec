@@ -18,8 +18,15 @@ REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = ["train_v4.py", "train_v6.py", "train_v7.py", "train_v8.py", "train_v9.py", "train_v11.py"]
 
 
-def test_resume_restores_every_rng_stream(tmp_path):
+def _model(weights_version="1.0.0"):
+    """A stand-in for a model: every model names the release its weights last changed in."""
     model = torch.nn.Linear(2, 2)
+    model.weights_version = weights_version
+    return model
+
+
+def test_resume_restores_every_rng_stream(tmp_path):
+    model = _model()
     optimizer = torch.optim.Adam(model.parameters())
     args = type("Args", (), {})()  # save() only records vars(args)
     torch.manual_seed(0), np.random.seed(0), random.seed(0)
@@ -68,7 +75,7 @@ def test_resume_refuses_a_checkpoint_written_under_an_old_default(tmp_path):
     old, new = _parser(), _parser()
     new.set_defaults(num_negatives=256)
     assert checkpoint.run_dir("ckpt", old, old.parse_args([])) == checkpoint.run_dir("ckpt", new, new.parse_args([]))
-    model = torch.nn.Linear(2, 2)
+    model = _model()
     optimizer = torch.optim.Adam(model.parameters())
     checkpoint.save(str(tmp_path), 1, model, optimizer, old.parse_args([]))
     with pytest.raises(ValueError, match="num_negatives: 128 -> 256"):
@@ -82,7 +89,7 @@ def test_resume_refuses_a_checkpoint_with_an_argument_the_script_no_longer_has(t
     old, new = _parser(), _parser()
     old.add_argument("--time-bias-from", type=str, default="own")
     assert checkpoint.run_dir("ckpt", old, old.parse_args([])) == checkpoint.run_dir("ckpt", new, new.parse_args([]))
-    model = torch.nn.Linear(2, 2)
+    model = _model()
     optimizer = torch.optim.Adam(model.parameters())
     checkpoint.save(str(tmp_path), 1, model, optimizer, old.parse_args([]))
     with pytest.raises(ValueError, match="time_bias_from: 'own' -> no longer an argument"):
@@ -94,7 +101,7 @@ def test_v4s_own_resume_refuses_changed_and_removed_arguments(tmp_path):
     old, new, older = _parser(), _parser(), _parser()
     new.set_defaults(num_negatives=256)
     older.add_argument("--time-bias-from", type=str, default="own")
-    model = torch.nn.Linear(2, 2)
+    model = _model()
     optimizer = torch.optim.Adam(model.parameters())
     train_v4.save_checkpoint(str(tmp_path / "a"), 1, model, optimizer, old.parse_args([]))
     with pytest.raises(ValueError, match="num_negatives: 128 -> 256"):
@@ -109,7 +116,7 @@ def test_resume_ignores_checkpoints_past_the_requested_epochs(tmp_path):
     # The run name leaves out --epochs, so a 3-epoch run shares its directory with a longer run
     # of the same command. It must not load that run's later checkpoints and report them as its own.
     parser = _parser()  # --epochs defaults to 3
-    model = torch.nn.Linear(2, 2)
+    model = _model()
     optimizer = torch.optim.Adam(model.parameters())
     for epoch in (2, 6):
         checkpoint.save(str(tmp_path), epoch, model, optimizer, parser.parse_args([]))
@@ -121,7 +128,7 @@ def test_resume_ignores_checkpoints_past_the_requested_epochs(tmp_path):
 def test_resume_refuses_a_checkpoint_saved_under_another_version_of_the_model(tmp_path):
     # A code change can make the same weights compute something else without changing any argument,
     # so the run keeps its name. The model's weights_version is what tells its checkpoints apart.
-    model = torch.nn.Linear(2, 2)  # no weights_version of its own: counts as 0.5.0 (checkpoint.UNVERSIONED)
+    model = _model("0.5.0")
     optimizer = torch.optim.Adam(model.parameters())
     checkpoint.save(str(tmp_path), 1, model, optimizer, _parser().parse_args([]))
     assert checkpoint.resume(str(tmp_path), model, optimizer) == 1
@@ -133,7 +140,7 @@ def test_resume_refuses_a_checkpoint_saved_under_another_version_of_the_model(tm
 def test_a_checkpoint_records_the_commit_that_saved_it(tmp_path, monkeypatch):
     # nothing checks it: it answers "which code trained this?" when the log is gone
     monkeypatch.setenv("NANOSASREC_GIT_SHA", "abc1234")
-    model = torch.nn.Linear(2, 2)
+    model = _model()
     checkpoint.save(str(tmp_path), 1, model, torch.optim.Adam(model.parameters()), _parser().parse_args([]))
     assert torch.load(tmp_path / "epoch_0001.pt", weights_only=False)["git_sha"] == "abc1234"
 
@@ -179,59 +186,22 @@ def test_a_shorter_rerun_reports_its_own_epoch(script, tiny_data_dir, tmp_path, 
     assert "epoch_0001.pt (1 epochs completed)" in out and "[Epochs 1] Test metrics" in out
 
 
-def _forget_weights_version(checkpoint_dir, **saved_args):
-    """Rewrite a run's checkpoints the way 0.5.0 saved them: with no weights version, and for
-    train_v8.py with its --init flag, which 1.0.0 removed. saved_args changes or adds saved
-    arguments; None removes one.
-    """
+def _forget_weights_version(checkpoint_dir):
+    """Rewrite a run's checkpoints the way releases before 1.0.0 saved them: with no weights version."""
     for path in Path(checkpoint_dir).glob("*/epoch_*.pt"):
         state = torch.load(path, weights_only=False)
         del state["weights_version"]
-        if path.parent.name.startswith("train_v8-"):
-            state["args"]["init"] = "hstu"  # 0.5.0's default
-        for name, value in saved_args.items():
-            state["args"].pop(name) if value is None else state["args"].update({name: value})
         torch.save(state, path)
 
 
-@pytest.mark.parametrize("script", ["train_v4.py", "train_v6.py", "train_v7.py"])
-def test_v4_to_v7_refuse_a_checkpoint_from_before_their_input_scale(script, tiny_data_dir, tmp_path, monkeypatch):
-    # v4-v7 used to read the item embeddings unscaled, and their attention used to read padding. A run
-    # from then has the name it would have now, so without the version check a rerun would resume its
-    # weights under a model that computes something else with them.
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_every_script_refuses_a_checkpoint_from_before_1_0_0(script, tiny_data_dir, tmp_path, monkeypatch):
+    # Before 1.0.0, v4-v7 read the item embeddings unscaled and their attention read padding, and earlier
+    # still HSTU measured its time gaps another way. A run from then has the name it would have now, so
+    # without the version check a rerun would resume its weights under a model that computes something else.
     _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
     _forget_weights_version(tmp_path / "ckpt")
-    with pytest.raises(ValueError, match="weights version 0.5.0, and this model's weights last changed in 1.0.0"):
-        _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
-
-
-@pytest.mark.parametrize("script", ["train_v8.py", "train_v9.py", "train_v11.py"])
-def test_v8_on_resume_a_checkpoint_from_before_weights_versions(script, tiny_data_dir, tmp_path, monkeypatch, capsys):
-    # HSTU's layer computes what it did then, so its older checkpoints stay good
-    _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
-    _forget_weights_version(tmp_path / "ckpt")
-    capsys.readouterr()
-    _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
-    assert "(1 epochs completed)" in capsys.readouterr().out
-
-
-def test_v8_refuses_a_checkpoint_trained_with_the_init_it_no_longer_has(tiny_data_dir, tmp_path, monkeypatch):
-    # 0.5.0's train_v8.py had --init. A run saved with its default, HSTU's init, is the run today's
-    # code makes (the test above). One saved with --init sasrec started from weights this code can't draw.
-    _train("train_v8.py", tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
-    _forget_weights_version(tmp_path / "ckpt", init="sasrec")
-    with pytest.raises(ValueError, match="init: 'sasrec' -> no longer an argument"):
-        _train("train_v8.py", tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
-
-
-@pytest.mark.parametrize("script", ["train_v8.py", "train_v9.py", "train_v11.py"])
-def test_v8_on_refuse_a_checkpoint_from_before_0_5_0(script, tiny_data_dir, tmp_path, monkeypatch):
-    # Before 0.5.0, HSTU measured its time gaps from each position's own item, and checkpoints recorded
-    # no version then either. Those scripts had no --min-train-items, which is how such a run is told
-    # from a 0.5.0 one.
-    _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
-    _forget_weights_version(tmp_path / "ckpt", min_train_items=None)
-    with pytest.raises(ValueError, match="weights version 0.4.0 or earlier, and this model's weights last changed"):
+    with pytest.raises(ValueError, match=r"weights version none \(before 1.0.0\)"):
         _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
 
 

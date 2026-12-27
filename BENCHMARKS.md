@@ -93,7 +93,7 @@ uv run python compare.py checkpoints/<run A> checkpoints/<run B> --seed-std 0.10
 - `2597319`, tagged `v1.0.0-rc.1`: the v1.0.0 results of v1-v7 and of v7 + v9's recipe, and seeds 45 and 46 of v9. v1.0.0 trains the same models the same way; what changed after the tag is docs, comments, tests and a few input checks.
 - `eecfed9`: plain v7. Its log names `2897e03`, the pull-request commit with the same files. The only difference from `2597319` is how the weights and data versions are named.
 - `637b8c1`: the two runs on v1.0.0's init with padding still visible ([DETAILS](DETAILS.md#what-v050s-v7-could-read-through-padding)). Their logs name `0ac6bb1`, the pull-request commit with the same files.
-- `b910df8`, in v0.5.0: v8, v9 (seeds 42 to 44) and v10. HSTU's layer computes the same thing in v1.0.0, and those checkpoints still score to the same numbers.
+- `b910df8`, in v0.5.0: v8, v9 (seeds 42 to 44) and v10. HSTU's layer computes the same thing in v1.0.0, and those checkpoints still score to the same numbers. (v0.5.0 saved no weights version, so a checkpoint of yours from then is refused; ours were stamped with "0.5.0", the version they were trained at.)
 - `8a6ef6b` and `d9774e5`: also on main, between v0.4.0 and v0.5.0.
 - `45e097d`, `da1f647`, `bbb330d` and `06cf12e`: commits of the pull request that became v0.5.0. `git fetch origin pull/52/head` makes them available.
 - `9bb88c6`, `227780d`, `eae5178`, `2ad5293`, `eb9f661`, `70056a2` and `1aedc7e`: from before v0.4.0, commits of the pull request that became it (`git fetch origin pull/44/head`).

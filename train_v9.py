@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 import torch
 from torch.optim import Adam
 
-from sasrec import checkpoint, get_git_sha, set_seed, set_tf32
+from sasrec import check_args, checkpoint, get_git_sha, set_seed, set_tf32
 from sasrec.dataset import load_data, load_item_titles, sample_batch, sample_negatives_per_position, trainable_users
 from sasrec.evaluate import demo, evaluate
 from sasrec.loss import sampled_softmax_loss
@@ -124,6 +124,7 @@ def main():
         "--checkpoint-every", type=int, default=5, help="Save a checkpoint every N epochs (0 to disable)"
     )
     args = parser.parse_args()
+    check_args(parser, args)  # stop here on a flag outside its range
     print(f"\n{'=' * 60}")
     print(f"  {parser.description} (git: {get_git_sha()})")
     print(f"{'=' * 60}")
@@ -159,6 +160,11 @@ def main():
     has_valid, has_test = "valid" in split, "test" in split
     # users with enough training items to sample (all of them on MovieLens)
     train_users = trainable_users(user_train, args.min_train_items)
+    if args.batch_size > len(train_users):  # a batch is that many distinct users
+        parser.error(
+            f"--batch-size {args.batch_size} is more than the {len(train_users):,} users to draw a batch from "
+            f"(those with at least {args.min_train_items} training items, --min-train-items)"
+        )
     # load titles for future demos
     titles = load_item_titles(args.data_dir, args.dataset, item_id_map)
 
@@ -190,7 +196,9 @@ def main():
     # Resume from this run's latest checkpoint, if there is one (e.g. after Modal preempts the container).
     # Same arguments -> same run directory, so re-running the same command continues where it left off.
     run_checkpoint_dir = checkpoint.run_dir(args.checkpoint_dir, parser, args, split)
-    start_epoch = checkpoint.resume(run_checkpoint_dir, model, optimizer, args)
+    # each checkpoint records which data it was trained on, so a run never continues one trained on other data
+    data_id = checkpoint.data_id(args.data_dir, args.dataset, split)
+    start_epoch = checkpoint.resume(run_checkpoint_dir, model, optimizer, args, data_id)
 
     # Training loop
     for epoch in range(start_epoch, args.epochs):
@@ -292,12 +300,12 @@ def main():
 
         # save everything needed to resume from here, including the RNG states
         if args.checkpoint_every and ((epoch + 1) % args.checkpoint_every == 0 or (epoch + 1) == args.epochs):
-            checkpoint.save(run_checkpoint_dir, epoch + 1, model, optimizer, args)
+            checkpoint.save(run_checkpoint_dir, epoch + 1, model, optimizer, args, data_id)
 
     # with data.py --split train there is no test set: the last epoch's weights are the model
     if not has_test:
         if not args.checkpoint_every:  # --checkpoint-every 0 saved nothing during training; keep the final model
-            checkpoint.save(run_checkpoint_dir, args.epochs, model, optimizer, args)
+            checkpoint.save(run_checkpoint_dir, args.epochs, model, optimizer, args, data_id)
         print(f"No test items in this split, so no test metrics. Last checkpoint: {run_checkpoint_dir}")
         return
 

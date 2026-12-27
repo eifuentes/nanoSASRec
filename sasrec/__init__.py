@@ -10,14 +10,38 @@ stay the same from version to version live here, and each train_vN.py shows only
     evaluate.py  full-catalog HR@K and NDCG@K, and a top-10 demo for one user
     checkpoint.py  saving and resuming runs
 
-This file holds the run setup every script calls first: seeding and TF32.
+This file holds the run setup every script calls first: checking the flags, seeding and TF32.
 """
 
 import os
 import random
+from argparse import ArgumentParser, Namespace
 
 import numpy as np
 import torch
+
+
+def check_args(parser: ArgumentParser, args: Namespace):
+    """Stop with a message that names the flag when one is outside its range (parser.error prints it and exits).
+
+    Without these checks such a flag fails later with an unrelated error (a division by zero, a
+    tensor shape that doesn't fit), or trains nothing and prints a loss of 0.
+    """
+    minimums = {
+        "batch_size": 1,
+        "max_len": 2,  # one item to read and one to predict
+        "dim": 1,
+        "heads": 1,
+        "num_negatives": 1,  # the loss ranks each target against its negatives; with none it is 0 from the start
+        "topk": 1,
+        "eval_every": 1,
+    }
+    for name, minimum in minimums.items():
+        if getattr(args, name) < minimum:
+            parser.error(f"--{name.replace('_', '-')} must be {minimum} or more, got {getattr(args, name)}")
+    # each attention head gets dim / heads of the embedding's dimensions
+    if args.dim % args.heads:
+        parser.error(f"--dim must be divisible by --heads, got --dim {args.dim} and --heads {args.heads}")
 
 
 def set_seed(seed: int, deterministic: bool = False):

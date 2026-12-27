@@ -2,6 +2,7 @@
 resumes a checkpoint it shouldn't."""
 
 import argparse
+import json
 import random
 import runpy
 import sys
@@ -10,12 +11,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from conftest import write_split
 
 import train_v4
 from sasrec import checkpoint
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = ["train_v4.py", "train_v6.py", "train_v7.py", "train_v8.py", "train_v9.py", "train_v11.py"]
+
+
+# what a checkpoint records about its data (checkpoint.data_id)
+DATA = {"split": "train-valid-test", "fingerprint": "0123456789abcdef"}
 
 
 def _model(weights_version="1.0.0"):
@@ -31,7 +37,7 @@ def test_resume_restores_every_rng_stream(tmp_path):
     args = type("Args", (), {})()  # save() only records vars(args)
     torch.manual_seed(0), np.random.seed(0), random.seed(0)
 
-    checkpoint.save(str(tmp_path), 1, model, optimizer, args)
+    checkpoint.save(str(tmp_path), 1, model, optimizer, args, DATA)
     expected = (random.random(), np.random.rand(), torch.rand(1).item())
 
     # Draw more numbers so every generator moves on, then resume
@@ -77,7 +83,7 @@ def test_resume_refuses_a_checkpoint_written_under_an_old_default(tmp_path):
     assert checkpoint.run_dir("ckpt", old, old.parse_args([])) == checkpoint.run_dir("ckpt", new, new.parse_args([]))
     model = _model()
     optimizer = torch.optim.Adam(model.parameters())
-    checkpoint.save(str(tmp_path), 1, model, optimizer, old.parse_args([]))
+    checkpoint.save(str(tmp_path), 1, model, optimizer, old.parse_args([]), DATA)
     with pytest.raises(ValueError, match="num_negatives: 128 -> 256"):
         checkpoint.resume(str(tmp_path), model, optimizer, new.parse_args([]))
     assert checkpoint.resume(str(tmp_path), model, optimizer, old.parse_args([])) == 1
@@ -91,7 +97,7 @@ def test_resume_refuses_a_checkpoint_with_an_argument_the_script_no_longer_has(t
     assert checkpoint.run_dir("ckpt", old, old.parse_args([])) == checkpoint.run_dir("ckpt", new, new.parse_args([]))
     model = _model()
     optimizer = torch.optim.Adam(model.parameters())
-    checkpoint.save(str(tmp_path), 1, model, optimizer, old.parse_args([]))
+    checkpoint.save(str(tmp_path), 1, model, optimizer, old.parse_args([]), DATA)
     with pytest.raises(ValueError, match="time_bias_from: 'own' -> no longer an argument"):
         checkpoint.resume(str(tmp_path), model, optimizer, new.parse_args([]))
 
@@ -103,13 +109,13 @@ def test_v4s_own_resume_refuses_changed_and_removed_arguments(tmp_path):
     older.add_argument("--time-bias-from", type=str, default="own")
     model = _model()
     optimizer = torch.optim.Adam(model.parameters())
-    train_v4.save_checkpoint(str(tmp_path / "a"), 1, model, optimizer, old.parse_args([]))
+    train_v4.save_checkpoint(str(tmp_path / "a"), 1, model, optimizer, old.parse_args([]), DATA)
     with pytest.raises(ValueError, match="num_negatives: 128 -> 256"):
-        train_v4.resume_checkpoint(str(tmp_path / "a"), model, optimizer, new.parse_args([]))
-    assert train_v4.resume_checkpoint(str(tmp_path / "a"), model, optimizer, old.parse_args([])) == 1
-    train_v4.save_checkpoint(str(tmp_path / "b"), 1, model, optimizer, older.parse_args([]))
+        train_v4.resume_checkpoint(str(tmp_path / "a"), model, optimizer, new.parse_args([]), DATA)
+    assert train_v4.resume_checkpoint(str(tmp_path / "a"), model, optimizer, old.parse_args([]), DATA) == 1
+    train_v4.save_checkpoint(str(tmp_path / "b"), 1, model, optimizer, older.parse_args([]), DATA)
     with pytest.raises(ValueError, match="time_bias_from: 'own' -> no longer an argument"):
-        train_v4.resume_checkpoint(str(tmp_path / "b"), model, optimizer, old.parse_args([]))
+        train_v4.resume_checkpoint(str(tmp_path / "b"), model, optimizer, old.parse_args([]), DATA)
 
 
 def test_resume_ignores_checkpoints_past_the_requested_epochs(tmp_path):
@@ -119,7 +125,7 @@ def test_resume_ignores_checkpoints_past_the_requested_epochs(tmp_path):
     model = _model()
     optimizer = torch.optim.Adam(model.parameters())
     for epoch in (2, 6):
-        checkpoint.save(str(tmp_path), epoch, model, optimizer, parser.parse_args([]))
+        checkpoint.save(str(tmp_path), epoch, model, optimizer, parser.parse_args([]), DATA)
     assert checkpoint.resume(str(tmp_path), model, optimizer, parser.parse_args([])) == 2
     assert checkpoint.resume(str(tmp_path), model, optimizer, parser.parse_args(["--epochs", "6"])) == 6
     assert checkpoint.resume(str(tmp_path), model, optimizer, parser.parse_args(["--epochs", "1"])) == 0
@@ -130,18 +136,55 @@ def test_resume_refuses_a_checkpoint_saved_under_another_version_of_the_model(tm
     # so the run keeps its name. The model's weights_version is what tells its checkpoints apart.
     model = _model("0.5.0")
     optimizer = torch.optim.Adam(model.parameters())
-    checkpoint.save(str(tmp_path), 1, model, optimizer, _parser().parse_args([]))
+    checkpoint.save(str(tmp_path), 1, model, optimizer, _parser().parse_args([]), DATA)
     assert checkpoint.resume(str(tmp_path), model, optimizer) == 1
     model.weights_version = "1.0.0"  # the model's code changed after the checkpoint was saved
     with pytest.raises(ValueError, match="weights version 0.5.0, and this model's weights last changed in 1.0.0"):
         checkpoint.resume(str(tmp_path), model, optimizer)
 
 
+def test_resume_refuses_a_checkpoint_trained_on_other_data(tmp_path, capsys):
+    model = _model()
+    optimizer = torch.optim.Adam(model.parameters())
+    args = _parser().parse_args([])
+    checkpoint.save(str(tmp_path), 1, model, optimizer, args, DATA)
+    assert checkpoint.resume(str(tmp_path), model, optimizer, args, DATA) == 1
+    for other in ({**DATA, "fingerprint": "fedcba9876543210"}, {**DATA, "split": "train"}):
+        with pytest.raises(ValueError, match="was trained on other data"):
+            checkpoint.resume(str(tmp_path), model, optimizer, args, other)
+
+    # 1.0.0 saved no data entry: such a checkpoint still loads, and a note says nothing was checked
+    path = tmp_path / "epoch_0001.pt"
+    state = torch.load(path, weights_only=False)
+    del state["data"]
+    torch.save(state, path)
+    capsys.readouterr()
+    assert checkpoint.resume(str(tmp_path), model, optimizer, args, DATA) == 1
+    assert "doesn't record its data (saved before 1.0.1)" in capsys.readouterr().out
+
+
+def test_the_data_fingerprint_changes_when_split_json_does(tiny_data_dir, other_tiny_data_dir, tmp_path):
+    def data_id(data_dir):
+        return checkpoint.data_id(str(data_dir), "ml-1m", "train-valid-test")
+
+    same = write_split(tmp_path / "same", num_items=40)  # written again, as re-running data.py would
+    assert data_id(tiny_data_dir) == data_id(same) != data_id(other_tiny_data_dir)
+    assert len(data_id(tiny_data_dir)["fingerprint"]) == 16
+    # train_v4.py's own copy records the same thing
+    assert train_v4.checkpoint_data_id(str(same), "ml-1m") == data_id(same)
+    # one more rating for one user is other data
+    path = tiny_data_dir / "ml-1m" / "split.json"
+    split = json.loads(path.read_text())
+    split["user_train"]["1"].append(1)
+    path.write_text(json.dumps(split))
+    assert data_id(tiny_data_dir) != data_id(same)
+
+
 def test_a_checkpoint_records_the_commit_that_saved_it(tmp_path, monkeypatch):
     # nothing checks it: it answers "which code trained this?" when the log is gone
     monkeypatch.setenv("NANOSASREC_GIT_SHA", "abc1234")
     model = _model()
-    checkpoint.save(str(tmp_path), 1, model, torch.optim.Adam(model.parameters()), _parser().parse_args([]))
+    checkpoint.save(str(tmp_path), 1, model, torch.optim.Adam(model.parameters()), _parser().parse_args([]), DATA)
     assert torch.load(tmp_path / "epoch_0001.pt", weights_only=False)["git_sha"] == "abc1234"
 
 
@@ -203,6 +246,28 @@ def test_every_script_refuses_a_checkpoint_from_before_1_0_0(script, tiny_data_d
     _forget_weights_version(tmp_path / "ckpt")
     with pytest.raises(ValueError, match=r"weights version none \(before 1.0.0\)"):
         _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
+
+
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_every_script_refuses_to_resume_a_run_trained_on_other_data(
+    script, tiny_data_dir, other_tiny_data_dir, tmp_path, monkeypatch, capsys
+):
+    # The run's name and its saved arguments are the same for both datasets: same dataset name, users and
+    # catalog. Without the data check the second command would resume the first one's checkpoint, train
+    # nothing, and print test metrics for a model that never saw its data.
+    _train(script, tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
+    with pytest.raises(ValueError, match="was trained on other data"):
+        _train(script, other_tiny_data_dir, tmp_path / "ckpt", 1, 1, monkeypatch)
+    # the same data again resumes, and so does a checkpoint from 1.0.0, which recorded no data
+    for path in (tmp_path / "ckpt").glob("*/epoch_*.pt"):
+        state = torch.load(path, weights_only=False)
+        del state["data"]
+        torch.save(state, path)
+    capsys.readouterr()
+    resumed = _train(script, tiny_data_dir, tmp_path / "ckpt", 2, 1, monkeypatch)
+    out = capsys.readouterr().out
+    assert "doesn't record its data (saved before 1.0.1)" in out and "(1 epochs completed)" in out
+    assert resumed["data"] == checkpoint.data_id(str(tiny_data_dir), "ml-1m", "train-valid-test")
 
 
 def test_deterministic_flag_resumes_the_same_run(tiny_data_dir, tmp_path, monkeypatch, capsys):

@@ -21,6 +21,10 @@ ones, and the model must be at the weights_version the checkpoint was saved unde
 weights_version is the name of a release, e.g. "1.0.0": the one in which that model's weights
 last changed meaning. It moves only when they do, so a release that leaves a model alone leaves
 its checkpoints good.
+
+A run's name doesn't say what its data was either, only the dataset's name. So a checkpoint also
+records its data (data_id()), and a run never continues, and compare.py never scores, a checkpoint
+trained on other data than the data on disk.
 """
 
 import glob
@@ -39,8 +43,7 @@ from sasrec import get_git_sha
 # Arguments that don't change the weights a run produces, so they are left out of
 # the run name. Leaving out --epochs means a finished run can be extended by
 # re-running it with a larger --epochs (the learning rate is constant). --data-dir says
-# where the data is, not what it is: a run on another copy of a dataset under the same
-# name needs its own --checkpoint-dir, or it resumes the first copy's checkpoints.
+# where the data is, not what it is: each checkpoint records what it is (data_id()).
 ARGS_EXCLUDED_FROM_RUN_HASH = (
     "data_dir",
     "device",
@@ -75,6 +78,19 @@ def run_dir(checkpoint_dir: str, parser: ArgumentParser, args: Namespace, split:
     return os.path.join(checkpoint_dir, f"{name}-{args.dataset}-seed{args.seed}-{digest}")
 
 
+def data_id(data_dir: str, dataset: str, split: str) -> dict:
+    """What a checkpoint records about its data: the split's name and a fingerprint of split.json.
+
+    The fingerprint is the first 16 hex characters of the file's SHA-256. data.py writes the same
+    bytes every time it runs on the same ratings with the same flags, so the fingerprint changes
+    exactly when the data does: another --split, a subsample, ties in another order, other data
+    under the same dataset name. `split` is the name load_data() returned.
+    """
+    with open(f"{data_dir}/{dataset}/split.json", "rb") as f:
+        fingerprint = hashlib.file_digest(f, "sha256").hexdigest()[:16]
+    return {"split": split, "fingerprint": fingerprint}
+
+
 def _rng_state() -> dict:
     """Snapshot every random number generator training draws from."""
     return {
@@ -97,13 +113,16 @@ def _set_rng_state(state: dict):
         torch.mps.set_rng_state(state["mps"])
 
 
-def save(directory: str, epoch: int, model: torch.nn.Module, optimizer: torch.optim.Optimizer, args: Namespace):
-    """Save the state after `epoch` completed epochs as epoch_XXXX.pt."""
+def save(
+    directory: str, epoch: int, model: torch.nn.Module, optimizer: torch.optim.Optimizer, args: Namespace, data: dict
+):
+    """Save the state after `epoch` completed epochs as epoch_XXXX.pt. `data` is data_id() of the training data."""
     os.makedirs(directory, exist_ok=True)
     state = {
         "epoch": epoch,
         "model": model.state_dict(),
         "weights_version": model.weights_version,  # checked by resume() and compare.py
+        "data": data,  # checked by resume() and compare.py
         "git_sha": get_git_sha(),  # the commit that saved this file. Nothing checks it: it is here to be read
         "optimizer": optimizer.state_dict(),
         "rng": _rng_state(),
@@ -117,7 +136,11 @@ def save(directory: str, epoch: int, model: torch.nn.Module, optimizer: torch.op
 
 
 def resume(
-    directory: str, model: torch.nn.Module, optimizer: torch.optim.Optimizer, args: Optional[Namespace] = None
+    directory: str,
+    model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    args: Optional[Namespace] = None,
+    data: Optional[dict] = None,
 ) -> int:
     """Restore the latest checkpoint in `directory`, if any. Returns the number of completed epochs.
 
@@ -125,6 +148,9 @@ def resume(
     run name leaves out arguments at their defaults, so a run written before a default
     changed has the same name as a new run with the new default; this stops it resuming.
     A checkpoint saved under another weights_version is refused too (check_weights_version).
+
+    With `data` (data_id() of the data that was loaded), also refuse a checkpoint trained on other
+    data (check_data).
     """
     paths = sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True)
     if args is not None:
@@ -142,6 +168,8 @@ def resume(
         if args is not None:
             _check_same_args(path, state["args"], vars(args))
         check_weights_version(path, state, model)
+        if data is not None:
+            check_data(path, state, data)
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])  # moves optimizer state to the parameters' device
         _set_rng_state(state["rng"])
@@ -172,6 +200,31 @@ def check_weights_version(path: str, state: dict, model: torch.nn.Module):
             f"{path} was saved under weights version {saved}, and this model's weights last changed in "
             f"{current}, so its weights compute something else here. Delete its run directory or pass a new "
             "--checkpoint-dir to start fresh, or check out the code that trained it."
+        )
+
+
+def check_data(path: str, state: dict, data: dict):
+    """Raise if the checkpoint `state`, read from `path`, was trained on other data than `data` (data_id()).
+
+    Neither the run name nor the saved arguments say what the data was. Without this check, the same
+    command on another copy of a dataset would resume the first copy's checkpoints, train nothing
+    more, and print test metrics for a model that never saw this data. compare.py would score a
+    final fit (data.py --split train) on test items it was trained on.
+
+    Checkpoints record their data since 1.0.1. One without is from 1.0.0 and is accepted, with a note.
+    """
+    saved = state.get("data")
+    if saved is None:
+        print(
+            f"NOTE: {path} doesn't record its data (saved before 1.0.1), so nothing checks it was trained on this data"
+        )
+        return
+    if saved != data:
+        raise ValueError(
+            f"{path} was trained on other data (split {saved['split']}, fingerprint {saved['fingerprint']}) than "
+            f"the data loaded here (split {data['split']}, fingerprint {data['fingerprint']}). Pass a new "
+            "--checkpoint-dir to train on this data, or put back the data the run was trained on "
+            f"(data.py --split {saved['split']} on the same ratings)."
         )
 
 

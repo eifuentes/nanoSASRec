@@ -755,8 +755,7 @@ def demo(user, model, user_train, user_valid, user_test, num_items, max_len, dev
 # Arguments that don't change the weights a run produces, so they are left out of
 # the run name. Leaving out --epochs means a finished run can be extended by
 # re-running it with a larger --epochs (the learning rate is constant). --data-dir says
-# where the data is, not what it is: a run on another copy of a dataset under the same
-# name needs its own --checkpoint-dir, or it resumes the first copy's checkpoints.
+# where the data is, not what it is: each checkpoint records what it is (checkpoint_data_id()).
 ARGS_EXCLUDED_FROM_RUN_HASH = (
     "data_dir",
     "device",
@@ -781,13 +780,30 @@ def checkpoint_run_dir(checkpoint_dir: str, parser: ArgumentParser, args: Namesp
     return os.path.join(checkpoint_dir, f"{name}-{args.dataset}-seed{args.seed}-{digest}")
 
 
-def save_checkpoint(directory: str, epoch: int, model: nn.Module, optimizer: torch.optim.Optimizer, args: Namespace):
-    """Save the state after `epoch` completed epochs as epoch_XXXX.pt."""
+def checkpoint_data_id(data_dir: str, dataset: str) -> dict:
+    """What a checkpoint records about its data: the split's name and a fingerprint of split.json.
+
+    The fingerprint is the first 16 hex characters of the file's SHA-256. data.py writes the same
+    bytes every time it runs on the same ratings with the same flags, so the fingerprint changes
+    exactly when the data does: a subsample, ties in another order, other data under the same
+    dataset name. v4 always trains on the train-valid-test split (load_data() checks).
+    """
+    with open(f"{data_dir}/{dataset}/split.json", "rb") as f:
+        fingerprint = hashlib.file_digest(f, "sha256").hexdigest()[:16]
+    return {"split": "train-valid-test", "fingerprint": fingerprint}
+
+
+def save_checkpoint(
+    directory: str, epoch: int, model: nn.Module, optimizer: torch.optim.Optimizer, args: Namespace, data: dict
+):
+    """Save the state after `epoch` completed epochs as epoch_XXXX.pt. `data` is checkpoint_data_id() of the
+    training data."""
     os.makedirs(directory, exist_ok=True)
     state = {
         "epoch": epoch,
         "model": model.state_dict(),
         "weights_version": WEIGHTS_VERSION,  # resume_checkpoint() checks it
+        "data": data,  # resume_checkpoint() checks it
         "git_sha": get_git_sha(),  # the commit that saved this file. Nothing checks it: it is here to be read
         "optimizer": optimizer.state_dict(),
         "rng": {
@@ -806,13 +822,16 @@ def save_checkpoint(directory: str, epoch: int, model: nn.Module, optimizer: tor
     os.replace(path + ".tmp", path)
 
 
-def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.Optimizer, args: Namespace) -> int:
+def resume_checkpoint(
+    directory: str, model: nn.Module, optimizer: torch.optim.Optimizer, args: Namespace, data: dict
+) -> int:
     """Restore the latest checkpoint in `directory`, if any. Returns the number of completed epochs.
 
     First check that the checkpoint was written with the same arguments. The run name leaves
     out arguments at their defaults, so a run written before a default changed has the same
     name as a new run with the new default; this stops it resuming. A checkpoint saved under
-    another WEIGHTS_VERSION is refused too.
+    another WEIGHTS_VERSION is refused too, and so is one trained on other data than `data`
+    (checkpoint_data_id() of the data that was loaded).
     """
     paths = sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True)
     # A longer run of the same command may have saved later epochs here. A run asked for fewer
@@ -850,6 +869,23 @@ def resume_checkpoint(directory: str, model: nn.Module, optimizer: torch.optim.O
                 f"{path} was saved under weights version {saved_version}, and this model's weights last changed "
                 f"in {WEIGHTS_VERSION}, so its weights compute something else here. Delete its run directory or "
                 "pass a new --checkpoint-dir to start fresh, or check out the code that trained it."
+            )
+        # Neither the run name nor the saved arguments say what the data was. Without this check, the same
+        # command on another copy of the dataset would resume the first copy's checkpoints, train nothing
+        # more, and print test metrics for a model that never saw this data. Checkpoints record their data
+        # since 1.0.1; one without is from 1.0.0 and is accepted, with a note.
+        saved_data = state.get("data")
+        if saved_data is None:
+            print(
+                f"NOTE: {path} doesn't record its data (saved before 1.0.1), so nothing checks it was trained "
+                "on this data"
+            )
+        elif saved_data != data:
+            raise ValueError(
+                f"{path} was trained on other data (split {saved_data['split']}, fingerprint "
+                f"{saved_data['fingerprint']}) than the data loaded here (split {data['split']}, fingerprint "
+                f"{data['fingerprint']}). Pass a new --checkpoint-dir to train on this data, or put back the "
+                f"data the run was trained on (data.py --split {saved_data['split']} on the same ratings)."
             )
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])  # moves optimizer state to the parameters' device
@@ -930,6 +966,16 @@ def main():
         "--checkpoint-every", type=int, default=5, help="Save a checkpoint every N epochs (0 to disable)"
     )
     args = parser.parse_args()
+    # A flag outside its range would fail later with an unrelated error (a division by zero, a tensor shape
+    # that doesn't fit) or train nothing, so stop here with a message that names it (parser.error prints it
+    # and exits). --max-len needs one item to read and one to predict.
+    minimums = {"batch_size": 1, "max_len": 2, "dim": 1, "heads": 1, "num_negatives": 1, "topk": 1, "eval_every": 1}
+    for name, minimum in minimums.items():
+        if getattr(args, name) < minimum:
+            parser.error(f"--{name.replace('_', '-')} must be {minimum} or more, got {getattr(args, name)}")
+    # each attention head gets dim / heads of the embedding's dimensions
+    if args.dim % args.heads:
+        parser.error(f"--dim must be divisible by --heads, got --dim {args.dim} and --heads {args.heads}")
     print(f"\n{'=' * 60}")
     print(f"  {parser.description} (git: {get_git_sha()})")
     print(f"{'=' * 60}")
@@ -948,6 +994,8 @@ def main():
     # Load pre-processed dataset with train, validation, test splits
     user_train, user_valid, user_test, num_users, num_items, item_id_map = load_data(args.data_dir, args.dataset)
     print("Dataset Lengths:", len(user_train), len(user_valid), len(user_test))
+    if args.batch_size > num_users:  # a batch is that many distinct users
+        parser.error(f"--batch-size {args.batch_size} is more than the {num_users:,} users to draw a batch from")
     # load titles for future demos
     titles = load_item_titles(args.data_dir, args.dataset, item_id_map)
 
@@ -978,7 +1026,9 @@ def main():
     # Resume from this run's latest checkpoint, if there is one (e.g. after a cloud GPU is preempted; see remote.py).
     # Same arguments -> same run directory, so re-running the same command continues where it left off.
     run_checkpoint_dir = checkpoint_run_dir(args.checkpoint_dir, parser, args)
-    start_epoch = resume_checkpoint(run_checkpoint_dir, model, optimizer, args)
+    # each checkpoint records which data it was trained on, so a run never continues one trained on other data
+    data_id = checkpoint_data_id(args.data_dir, args.dataset)
+    start_epoch = resume_checkpoint(run_checkpoint_dir, model, optimizer, args, data_id)
 
     # Training loop
     for epoch in range(start_epoch, args.epochs):
@@ -1100,7 +1150,7 @@ def main():
 
         # save everything needed to resume from here, including the RNG states
         if args.checkpoint_every and ((epoch + 1) % args.checkpoint_every == 0 or (epoch + 1) == args.epochs):
-            save_checkpoint(run_checkpoint_dir, epoch + 1, model, optimizer, args)
+            save_checkpoint(run_checkpoint_dir, epoch + 1, model, optimizer, args, data_id)
 
     # test set evaluation
     model.eval()

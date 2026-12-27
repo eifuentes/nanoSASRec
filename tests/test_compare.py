@@ -42,14 +42,16 @@ def test_a_gap_counts_only_beyond_two_stds_of_test_and_seed_noise():
 
 
 def train(script, extra, data_dir, ckpt, monkeypatch, capsys):
-    """Train a tiny run; return its run directory and the test HR@10 and NDCG@10 it printed."""
+    """Train a tiny run; return its run directory and the test HR@10 and NDCG@10 it printed (None for a
+    split with no test items)."""
     argv = [script, "--dataset", "ml-1m", "--data-dir", str(data_dir), "--device", "cpu"]
     argv += ["--dim", "16", "--blocks", "1", "--heads", "2", "--max-len", "8", "--batch-size", "4"]
     argv += ["--num-negatives", "4", "--epochs", "2", "--eval-every", "2", "--checkpoint-dir", str(ckpt), *extra]
     monkeypatch.setattr(sys, "argv", argv)
     runpy.run_path(str(REPO / script), run_name="__main__")
     out = capsys.readouterr().out
-    hr, ndcg = map(float, re.search(r"Test metrics: HR@10: ([\d.]+) NDCG@10: ([\d.]+)", out).groups())
+    printed = re.search(r"Test metrics: HR@10: ([\d.]+) NDCG@10: ([\d.]+)", out)
+    hr, ndcg = map(float, printed.groups()) if printed else (None, None)
     (run_dir,) = [p for p in ckpt.iterdir() if p.name.startswith(Path(script).stem + "-")]
     return run_dir, hr, ndcg
 
@@ -90,6 +92,19 @@ def test_compare_refuses_a_run_saved_under_another_version_of_its_model(tiny_dat
     argv = ["compare.py", str(old_v7), str(new_v8), "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)]
     monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(ValueError, match=r"weights version none \(before 1.0.0\)"):
+        runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
+
+
+def test_compare_refuses_a_run_trained_on_another_split(
+    tiny_data_dir, tiny_data_dir_with_split, tmp_path, monkeypatch, capsys
+):
+    # A final fit trains on everything (data.py --split train), the test items included. Scored on the
+    # default split it would load without error and report a test score on items it was trained on.
+    final_fit, _, _ = train("train_v8.py", [], tiny_data_dir_with_split("train"), tmp_path / "a", monkeypatch, capsys)
+    usual, _, _ = train("train_v8.py", [], tiny_data_dir, tmp_path / "b", monkeypatch, capsys)
+    argv = ["compare.py", str(final_fit), str(usual), "--dataset", "ml-1m", "--data-dir", str(tiny_data_dir)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(ValueError, match=r"was trained on other data \(split train, .* \(split train-valid-test, "):
         runpy.run_path(str(REPO / "compare.py"), run_name="__main__")
 
 

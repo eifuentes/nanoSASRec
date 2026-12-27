@@ -24,6 +24,8 @@ The method, for runs A and B (v6+ scripts) on the same data:
 A checkpoint stores weights, not the code that reads them. When a change makes the same weights
 compute something else, the model's weights_version moves to the release with that change, and a
 run saved before it is refused here: compare it with the code that trained it (DETAILS.md, Checkpoints).
+A checkpoint also records the data it was trained on, and a run trained on other data than the data
+on disk is refused too. A final fit on `data.py --split train`, for one, has seen the test items.
 
 Use validation for design decisions (which flags to keep) and test only to describe the gaps a
 table reports, never to pick anything.
@@ -91,8 +93,13 @@ def build_model(script: str, args: argparse.Namespace, num_items: int) -> torch.
     raise ValueError(f"compare.py reads runs of train_v6.py to train_v9.py and train_v11.py, not {script}")
 
 
-def load_run(run_dir: str, num_items: int, device: torch.device) -> Tuple[torch.nn.Module, argparse.Namespace, str]:
-    """A run's model at its last checkpoint, its saved arguments, and the script that trained it."""
+def load_run(
+    run_dir: str, num_items: int, device: torch.device, data: dict
+) -> Tuple[torch.nn.Module, argparse.Namespace, str]:
+    """A run's model at its last checkpoint, its saved arguments, and the script that trained it.
+
+    `data` is checkpoint.data_id() of the data the run is about to be scored on.
+    """
     paths = sorted(glob.glob(os.path.join(run_dir, "epoch_*.pt")))
     assert paths, f"no checkpoint in {run_dir}"
     # weights_only=False: the checkpoint also holds RNG states (sasrec/checkpoint.py), and we wrote it
@@ -102,6 +109,8 @@ def load_run(run_dir: str, num_items: int, device: torch.device) -> Tuple[torch.
     model = build_model(script, args, num_items)
     # weights saved under another weights_version would load without error and score wrong
     checkpoint.check_weights_version(paths[-1], state, model)
+    # a run trained on other data would be scored on items it never saw, or on test items it trained on
+    checkpoint.check_data(paths[-1], state, data)
     model.load_state_dict(state["model"])
     print(f"Loaded {paths[-1]} ({state['epoch']} epochs)")
     return model.to(device).eval(), args, script
@@ -155,11 +164,12 @@ def main():
         args.data_dir, args.dataset
     )
     modes = [mode for mode in ("valid", "test") if mode in split]
+    data_id = checkpoint.data_id(args.data_dir, args.dataset, split)
 
     # per[run][mode] = (HR, NDCG) per user, in the same user order for both runs
     per: List[Dict[str, Tuple[List[float], List[float]]]] = []
     for run_dir in (args.run_a, args.run_b):
-        model, run_args, script = load_run(run_dir, num_items, device)
+        model, run_args, script = load_run(run_dir, num_items, device, data_id)
         set_tf32(run_args.tf32)  # evaluate as the run's script did
         # v6 has no time bias, so its script evaluates without timestamps
         times = (

@@ -1,5 +1,5 @@
 """
-train_v11.py - HSTU with Dense All Action generative loss
+train_v11.py - HSTU with a Dense All Action loss (appendix)
 
 Changes the training signal: instead of each position predicting only the
 next item, every position predicts the next K items (--horizon, default 10).
@@ -39,6 +39,10 @@ DATASETS = ("ml-1m", "ml-20m")
 
 
 def main():
+    """Train v11 with the command-line settings, validate every --eval-every epochs, then report test
+    metrics once and run the demo. A split without validation or test items skips that step (data.py
+    --split), and re-running the same command resumes from the latest checkpoint.
+    """
     parser = argparse.ArgumentParser(description="nanoSASRec train v11")
     parser.add_argument("--dataset", type=str, default="ml-20m", choices=DATASETS, help="Dataset to use")
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
@@ -58,7 +62,7 @@ def main():
     )
     parser.add_argument("--dropout", type=float, default=0.2, help="Dropout rate")
     parser.add_argument(
-        "--horizon", type=int, default=10, help="Max future prediction horizon for Dense All Action loss"
+        "--horizon", type=int, default=10, help="K: how many of the next items each position is trained to predict"
     )
     parser.add_argument("--dim", type=int, default=256, help="Embedding dimension size")
     parser.add_argument("--blocks", type=int, default=8, help="Number of attention blocks")
@@ -142,15 +146,20 @@ def main():
     # create and setup Adam optimizer
     # betas=(0.9, 0.98) from Vaswani et al. (2017), PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
+    # an "epoch" is len(train_users) // batch_size batches of randomly drawn users: about one pass, not each
+    # user exactly once
     batches_per_epoch = len(train_users) // args.batch_size
     print("Estimate batches per epoch:", batches_per_epoch)
 
-    # Pre-compute future target mask for Dense All Action loss (constant across batches)
-    seq_len = args.max_len - 1  # due to training setup of input to positive target
+    # Which targets each position is trained on (the same for every batch). Row i is a position, column
+    # j a target. pos_seq is already shifted by one, so column i is position i's own next item.
+    seq_len = args.max_len - 1  # the model reads max_len - 1 positions
+    # triu(diagonal=0) is True where j >= i: the next item and everything after it
     future_target_mask = torch.triu(
         torch.ones(seq_len, seq_len, device=device), diagonal=0
     ).bool()  # (seq_len, seq_len)
-    # keep only the next K targets (--horizon) for each position
+    # triu(diagonal=K) is True where j >= i + K, past the horizon (--horizon). Removing those leaves the
+    # next K targets of each position
     future_target_mask &= ~torch.triu(
         torch.ones(seq_len, seq_len, device=device), diagonal=args.horizon
     ).bool()  # (seq_len, seq_len)
@@ -171,9 +180,9 @@ def main():
             # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
-            # Sampled input user sequences, causal preserving target positives, and one set of negatives per user
-            # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
-            # each row in batch_size is a sampled user
+            # One batch: each row is one sampled user. input_seq and pos_seq are (batch_size, max_len - 1);
+            # pos_seq is input_seq shifted by one, so column t holds the item position t should predict.
+            # neg_seq is (batch_size, num_negs): one set of negatives per user, shared by every position.
             input_seq, pos_seq, neg_seq, timestamps = sample_batch(
                 user_train,
                 users=train_users,
@@ -181,7 +190,7 @@ def main():
                 max_len=args.max_len,
                 batch_size=args.batch_size,
                 num_negs=args.num_negatives,
-                timestamps=user_train_ts or None,  # {} when the split has no timestamps
+                timestamps=user_train_ts or None,  # the assert above made sure there are timestamps
             )
 
             # Convert numpy int64 arrays to torch LongTensors
@@ -259,7 +268,7 @@ def main():
             ssml.backward()
             optimizer.step()
 
-            # log current batch iteration loss value
+            # add this batch's loss to the epoch total
             epoch_loss += ssml.item()
 
         # log loss and periodically do evaluation

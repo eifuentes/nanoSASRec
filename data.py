@@ -4,7 +4,8 @@ nanoSASRec data preprocessing.
 Downloads and preprocesses datasets for sequential recommendation.
 ML-20M keeps the full catalog and the leave-one-out split of the papers we
 compare against (HSTU, eSASRec); BENCHMARKS.md lists what still differs.
-ML-1M follows SASRec/BERT4Rec (5-core), which differs from HSTU's ML-1M.
+ML-1M follows SASRec and BERT4Rec: 5-core filtering, which drops users and items with fewer than
+5 ratings until none are left. HSTU's ML-1M keeps every item.
 
 Shared protocol:
   - Treat every rating as implicit feedback (a binary interaction; the rating value is ignored)
@@ -13,12 +14,13 @@ Shared protocol:
     second-to-last = valid, rest = train. train-test and train hold out less (SPLITS below).
 
 Per-dataset filtering:
-  - ml-1m:  5-core on users and items, as in SASRec / BERT4Rec
-            (Kang & McAuley 2018, Petrov & Macdonald 2022 - arxiv:2207.07483).
+  - ml-1m:  5-core on users and items, as in SASRec (Kang & McAuley 2018) and BERT4Rec (Sun et al.
+            2019), with the preprocessing of the BERT4Rec replicability study (Petrov & Macdonald
+            2022 - arxiv:2207.07483).
             6,040 users, 3,416 items.
   - ml-20m: no k-core filtering, so the full 26,744-item catalog is kept. This is
-            the catalog used by HSTU (Zhai et al. 2024 - arxiv:2402.17152) and
-            eSASRec (Tikhonovich et al., RecSys 2025 - arxiv:2508.06450).
+            the catalog used by HSTU (Zhai et al. 2024 - arxiv:2402.17152) and by
+            eSASRec's benchmark against it (Tikhonovich et al., RecSys 2025 - arxiv:2508.06450).
             138,493 users, 26,744 items.
 
 Usage:
@@ -106,12 +108,13 @@ def load_ml1m_raw(data_dir: str):
     """Load MovieLens-1M raw interactions."""
     zip_path = os.path.join(data_dir, "ml-1m.zip")
     download(URLS["ml-1m"], zip_path, MD5["ml-1m"])
-    raw_dir = os.path.join(data_dir, "ml-1m")
-    if not os.path.isdir(raw_dir):
+    # extract when the ratings file is missing, not only when the folder is: the split is written to
+    # the same folder, so the folder can exist without the raw files
+    ratings_file = os.path.join(data_dir, "ml-1m", "ratings.dat")
+    if not os.path.exists(ratings_file):
         extract_zip(zip_path, data_dir)
 
     interactions = []
-    ratings_file = os.path.join(raw_dir, "ratings.dat")
     with open(ratings_file, "r") as f:
         for line in f:
             user, item, _, ts = line.strip().split("::")
@@ -123,12 +126,12 @@ def load_ml20m_raw(data_dir: str):
     """Load MovieLens-20M raw interactions."""
     zip_path = os.path.join(data_dir, "ml-20m.zip")
     download(URLS["ml-20m"], zip_path, MD5["ml-20m"])
-    raw_dir = os.path.join(data_dir, "ml-20m")
-    if not os.path.isdir(raw_dir):
+    # as for ML-1M: extract when the ratings file is missing, not only when the folder is
+    ratings_file = os.path.join(data_dir, "ml-20m", "ratings.csv")
+    if not os.path.exists(ratings_file):
         extract_zip(zip_path, data_dir)
 
     interactions = []
-    ratings_file = os.path.join(raw_dir, "ratings.csv")
     with open(ratings_file, "r") as f:
         next(f)  # skip header
         for line in f:
@@ -212,7 +215,7 @@ class DatasetSplit(NamedTuple):
 def reindex_and_split(interactions: list, split: str = "train-valid-test") -> DatasetSplit:
     """
     Reindex users/items to contiguous integers starting from 1.
-    Item 0 is reserved as the padding token.
+    Item 0 is reserved as the padding ID.
 
     Then split each user's history by time, as `split` says (SPLITS). With the default,
     train-valid-test:
@@ -237,7 +240,7 @@ def reindex_and_split(interactions: list, split: str = "train-valid-test") -> Da
         user_ts_raw[u].append(t)
 
     # reindex users and items to contiguous integers starting from 1
-    # (0 is reserved as the padding token for items)
+    # (0 is reserved as the padding ID for items)
     user_map = {u: idx for idx, u in enumerate(sorted(user_seqs_raw), 1)}
     all_items = set(chain.from_iterable(user_seqs_raw.values()))
     item_map = {i: idx for idx, i in enumerate(sorted(all_items), 1)}
@@ -390,7 +393,8 @@ DATASETS = {
         # verified in main(): preprocessing fails loudly if these drift (165.5 ratings per user)
         "expected": {"num_users": 6_040, "num_items": 3_416, "num_interactions": 999_611},
     },
-    # MovieLens-20M on the HSTU / eSASRec protocol (Zhai et al. 2024, Tikhonovich et al. 2025)
+    # MovieLens-20M, leave-one-out, as in HSTU's setup and eSASRec's benchmark against it (Zhai et al.
+    # 2024, Tikhonovich et al. 2025)
     # - no k-core filtering. GroupLens already guarantees >= 20 ratings per user, and items
     #   are not filtered, so the long tail stays in the catalog. Item 5-core filtering
     #   would drop ~8.4k items, make ranking easier, and break comparability with published

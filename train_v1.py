@@ -8,7 +8,7 @@ Run using the command: `uv run python train_v1.py --epochs 200 --eval-every 20`
 Be sure to specify the device you want to run on using the --device argument.
 
 References:
-    - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture. The authors also released code with
+    - Kang & McAuley, ICDM 2018 (arxiv: 1808.09781) - SASRec architecture. The authors also released code with
       the paper. Where the paper leaves something out (the starting weights, padding in attention), this
       script follows that code. The comments call it "the SASRec authors' code".
     - Glorot & Bengio, AISTATS 2010 (PMLR 9:249-256) - Glorot uniform init, which the SASRec authors' code starts from
@@ -45,9 +45,18 @@ def set_seed(seed: int):
 def load_data(
     data_dir: str, dataset: str
 ) -> Tuple[Dict[int, List[int]], Dict[int, List[int]], Dict[int, List[int]], int, int, Dict[int, str]]:
-    """Load preprocessed dataset split from disk.
+    """Read the split that `python data.py --dataset <name>` wrote to data_dir/dataset/split.json.
 
-    Returns: user_train, user_valid, user_test, num_users, num_items, item_id_map
+    Each user's ratings are sorted by time. The last item is held out as the test item, the one
+    before it as the validation item, and the rest is the training sequence (leave-one-out).
+    Users and items are numbered from 1; item 0 is padding.
+
+    Returns:
+        user_train: user -> training item IDs, oldest first
+        user_valid: user -> [validation item]
+        user_test: user -> [test item]
+        num_users, num_items: counts, so IDs run 1..num_users and 1..num_items
+        item_id_map: item ID -> the dataset's own item ID (the MovieLens movie ID)
     """
     dataset_split_filepath = f"{data_dir}/{dataset}/split.json"
     assert os.path.exists(dataset_split_filepath), f"Run `python data.py --dataset {dataset}` first"
@@ -67,6 +76,12 @@ def load_data(
     user_train = {int(k): v for k, v in dataset_split["user_train"].items()}
     user_valid = {int(k): v for k, v in dataset_split["user_valid"].items()}
     user_test = {int(k): v for k, v in dataset_split["user_test"].items()}
+    # ... and one validation and one test item for every user. data.py holds nothing out of a history
+    # with fewer than 3 items (v6+ skip such users)
+    assert all(user_valid[user] and user_test[user] for user in user_train), (
+        f"some users in {dataset_split_filepath} have fewer than 3 interactions, so no validation or test "
+        "item: v1-v4 need at least 3 per user (v6+ skip such users)"
+    )
 
     num_users: int = dataset_split["num_users"]
     num_items: int = dataset_split["num_items"]
@@ -136,10 +151,10 @@ def sample_batch(
 def init_weights(module: nn.Module):
     """Glorot uniform init for embeddings and linear layers, as in the SASRec authors' code.
 
-    Each weight is drawn uniformly from ±sqrt(6 / (rows + columns)) (Glorot & Bengio 2010), and
-    biases start at zero. The paper doesn't describe an init; this is what its released code
-    does, through TensorFlow's defaults. LayerNorm keeps PyTorch's default (weight 1, bias 0),
-    and the padding row stays zero.
+    Each weight is drawn uniformly from ±sqrt(6 / (rows + columns)) (Glorot & Bengio 2010; PyTorch
+    names it after Xavier Glorot, nn.init.xavier_uniform_), and biases start at zero. The paper
+    doesn't describe an init; this is what its released code does, through TensorFlow's defaults.
+    LayerNorm keeps PyTorch's default (weight 1, bias 0), and the padding row stays zero.
 
     Left alone, PyTorch would start both embedding tables at N(0, 1), about 40 times larger than
     the item table is here on ML-1M (std 0.024). CURRICULUM v1 shows what that costs.
@@ -173,7 +188,7 @@ class SelfAttention(nn.Module):
         # setup the attention projections. No biases: the SASRec paper's Eq. 3 has none here, and its Eq. 4 gives
         # the feed-forward layers theirs. (The SASRec authors' code has them here too, TensorFlow's default.)
         # out_proj is the Transformer's output projection (Vaswani et al. 2017), which mixes the heads back
-        # together. The paper and the authors' code don't have one (CURRICULUM, Differences).
+        # together. The SASRec paper and the SASRec authors' code have none (CURRICULUM, Differences).
         self.query_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.key_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
         self.value_proj = nn.Linear(in_features=embedding_dim, out_features=embedding_dim, bias=False)
@@ -183,12 +198,12 @@ class SelfAttention(nn.Module):
         """Scaled Dot-Product Self-Attention.
 
         Args:
-            x (torch.Tensor): input tensor of size(batch_size, seq_len, embedding_dim)
-            mask (torch.Tensor): boolean tensor of size(batch_size, 1, seq_len, seq_len), True where a
+            x (torch.Tensor): input tensor of shape (batch_size, seq_len, embedding_dim)
+            mask (torch.Tensor): boolean tensor of shape (batch_size, 1, seq_len, seq_len), True where a
                 position (row) may not attend to another (column). Built in SASRec.forward.
 
         Returns:
-            torch.Tensor: attended input tensor of size(batch_size, seq_len, embedding_dim)
+            torch.Tensor: attended input tensor of shape (batch_size, seq_len, embedding_dim)
         """
         # input tensor x is of shape (batch_size, seq_len, embedding_dim)
         batch_size, seq_len, embedding_dim = x.size()
@@ -447,7 +462,7 @@ def evaluate(
             start_idx = seq_len - eval_max_len
             user_seq = user_seq[start_idx:]
         else:
-            # 0 is reserved value for padding values
+            # 0 is the padding ID
             num_pads = eval_max_len - seq_len
             pad_seq = [0] * num_pads
             user_seq = pad_seq + user_seq
@@ -457,7 +472,7 @@ def evaluate(
         output_seq = model.forward(input_seq)
         output_pred = output_seq[:, -1, :]
 
-        # determine ground truth in leave one out evaluation methodology
+        # the held-out item to rank: the validation item or the test item
         if mode == "valid":
             ground_truth = user_valid[user][0]
         else:
@@ -622,7 +637,7 @@ def main():
         model.train()
         # sum the loss over the epoch's batches, to log its average at the end
         epoch_loss = 0.0
-        # initialize average batch positive probability to log every iteration
+        # sum each batch's average P(positive) over the epoch, to log its average at the end
         avg_pos_prob = 0.0
         # iterate over batches per epoch and update model parameters given loss
         for batch_idx in range(batches_per_epoch):
@@ -652,8 +667,8 @@ def main():
                 pos_seq_scores.sigmoid().clamp(eps, 1 - eps),
                 neg_seq_scores.sigmoid().clamp(eps, 1 - eps),
             )
-            # accumulate average positive probability per batch
-            # over real targets only: a padded target scores exactly 0.5 and would pull the average toward it
+            # add this batch's average P(positive), over real targets only: a padding target scores
+            # exactly 0.5 and would pull the average toward it
             avg_pos_prob += pos_seq_probas[pos_seq != 0].mean().item()
 
             # Calculate binary cross entropy (BCE) loss
@@ -665,14 +680,14 @@ def main():
             # original (padded):  [0, 0, 0, A, B, C]
             #             input:  [0, 0, 0, A, B]     (padded[:-1])
             #            target:  [0, 0, A, B, C]     (padded[1:])
-            mask = pos_seq != 0  # boolean True where pad value `0` is not present
+            mask = pos_seq != 0  # True where the target is a real item, False where it is padding (0)
             loss = loss * mask
             # preserves averaging with variable padded sequences over only valid positions
             bce = loss.sum() / mask.sum()
             # Conduct backwards propagation and update parameters
             bce.backward()
             optimizer.step()
-            # log current batch iteration loss value
+            # add this batch's loss to the epoch total
             epoch_loss += bce.item()
 
         # log loss and periodically do evaluation

@@ -4,15 +4,18 @@ hstu.py - Hierarchical Sequential Transduction Unit for nanoSASRec v8+
 The HSTU layer (Zhai et al. 2024), as used for the paper's ML-20M numbers:
 
     normed = LayerNorm(x)                             no learned scale or shift
-    U, V, Q, K = split(SiLU(normed @ W_uvqk))         φ1 = SiLU
-    A = SiLU(Q K^T + bias) / n                        pointwise attention, no softmax
-    y = Linear(Dropout(U * LayerNorm(A V))) + x       U(X) gates the attention output
+    U, V, Q, K = split(SiLU(normed @ W_uvqk))         one projection, then SiLU, cut into four
+    A = SiLU(Q K^T + bias) / n                        each score through SiLU on its own, no softmax
+    y = Linear(Dropout(U * LayerNorm(A V))) + x       U gates the attention output, feature by feature
+
+Q, K and V are attention's queries, keys and values, U is a gate, and n is the sequence length. The
+paper calls the nonlinearity on the projection φ1.
 
 Compared with SASRec's block:
     - SiLU replaces softmax, so attention weights don't have to sum to 1
     - a LayerNorm after attention keeps the unnormalized output in range
     - the U gate replaces the feed-forward network. U is computed from the block's input, like
-      the gate in eSASRec's layer (CURRICULUM v6), so there is no ReZero by default
+      the gate in eSASRec's layer (CURRICULUM v6), and there is no ReZero by default
     - the absolute positions count forward from the oldest item, where SASRec's count back
       from the newest, and the relative bias (bias.py) is learned per layer and shared across heads
 
@@ -23,7 +26,7 @@ normalization.
 
 References:
     - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU architecture
-    - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers
+    - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers, which compares HSTU and SASRec at depth
     - Bachlechner et al., UAI 2021 (arxiv: 2003.04887) - ReZero residual scaling
 """
 
@@ -129,8 +132,8 @@ class HSTULayer(nn.Module):
         key = key.view(batch_size, seq_len, self.num_heads, head_dim).transpose(1, 2)
         value = value.view(batch_size, seq_len, self.num_heads, head_dim).transpose(1, 2)
 
-        # affinity between every query and key position. No 1/sqrt(head_dim): SiLU doesn't saturate
-        # the way softmax does, and the LayerNorm below rescales the output anyway
+        # affinity between every query and key position. No 1/sqrt(head_dim), as in HSTU: there is no
+        # softmax for large scores to saturate
         attn_scores = torch.matmul(query, key.transpose(-2, -1))  # (batch_size, num_heads, seq_len, seq_len)
         # relative position and time bias
         if self.relative_bias is not None:
@@ -259,8 +262,8 @@ class HSTU(nn.Module):
 
     def _init_weights(self):
         # HSTU's init (the module defaults cover the LayerNorms and the output projection's bias).
-        # The embedding and bias tables start through the functions v4-v7 use (initialization.py): items at
-        # std 0.02 cut at 2 std, positions at Xavier normal, bias tables at std 0.02
+        # The embedding and bias tables start through initialization.py, the functions SASRec uses too:
+        # items at std 0.02 cut at 2 std, positions at Xavier normal, bias tables at std 0.02
         init_embeddings(self.item_embedding_table, self.position_embedding_table if self.abs_pos_emb else None)
         for module in self.modules():
             if isinstance(module, HSTULayer):
@@ -303,15 +306,21 @@ class HSTU(nn.Module):
         if self.abs_pos_emb:
             # forward positions: 0 is the oldest item the model reads. HSTU's sequences are padded
             # on the right, so counting from the first real item gives the same positions.
+            # cumsum counts the real items up to each column: for [0, 0, a, b], valid.cumsum is
+            # [0, 0, 1, 2], and minus 1 numbers a and b as 0 and 1. Padding comes out at -1 and is
+            # clamped to 0; its embedding is zeroed two lines down, so the row it reads doesn't matter.
             positions = (valid.cumsum(dim=1) - 1).clamp(min=0)  # (batch_size, seq_len)
             h = h + self.position_embedding_table(positions)
         h = self.dropout_embedding(h)
         # padding stays exactly zero going in
         h = h * valid.unsqueeze(-1)
 
-        # a query may not attend to future keys or to padding: (batch_size, 1, seq_len, seq_len)
+        # A query may not attend to future keys or to padding. [:, None, :] puts the padding flags on
+        # the key (column) axis, so they apply to every query row: (1, seq_len, seq_len) |
+        # (batch_size, 1, seq_len). Unlike SASRec's mask, a padding position doesn't keep itself: with
+        # no softmax, a row with nothing to attend to sums to 0, not 0 / 0.
         mask = self.causal_mask[:seq_len, :seq_len].unsqueeze(0) | ~valid[:, None, :]
-        mask = mask.unsqueeze(1)
+        mask = mask.unsqueeze(1)  # (batch_size, 1, seq_len, seq_len)
 
         # bucket the time gaps once, shared by every layer's bias
         time_buckets = None

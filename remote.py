@@ -77,8 +77,13 @@ def train(cmd: str, split: str = "train-valid-test", git_sha: str = "unknown"):
 @app.local_entrypoint()
 def main(cmd: str, split: str = "train-valid-test"):
     """Add --device cuda to cmd and start train() on Modal; with --detach it keeps running after you disconnect."""
+    import re
+
     from sasrec import get_git_sha
 
+    # checked here too, so a missing --dataset stops before a GPU is requested (train() needs its value)
+    if not re.search(r"--dataset[=\s]+\S+", cmd):
+        raise SystemExit("remote.py needs --dataset in --cmd, e.g. --dataset ml-20m")
     cmd += " --device cuda"
     git_sha = get_git_sha()  # this machine's commit; uncommitted changes show as "-dirty"
     print(f"Running: {cmd} (data.py --split {split}, git: {git_sha})")

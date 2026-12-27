@@ -52,7 +52,8 @@ def sampled_softmax_loss(
     if l2_norm:
         # unit-length vectors: dot products become cosine similarities in [-1, 1].
         # Normalizing the item table once, then looking items up, is the same as normalizing each
-        # looked-up vector, and much lighter: per-position negatives look up about 3.3 million.
+        # looked-up vector, and much lighter: on ML-20M, per-position negatives look up about 3 million
+        # vectors a batch.
         output_embeddings = F.normalize(output_embeddings, p=2, dim=-1, eps=L2_NORM_EPS)
         item_embeddings = F.normalize(item_embeddings, p=2, dim=-1, eps=L2_NORM_EPS)
     padding_idx = item_embedding_table.padding_idx  # padding never gets a gradient, as in the table itself
@@ -76,14 +77,19 @@ def sampled_softmax_loss(
     if not per_position:
         # per user: score every position against the user's shared negatives with one matmul
         neg_logits = torch.matmul(output_embeddings, neg_embeddings.transpose(1, 2))  # (batch_size, seq_len, num_negs)
+        # True where a position's target is one of the user's negatives: (batch_size, seq_len, 1) ==
+        # (batch_size, 1, num_negs). Never true with sample_batch's negatives, which skip the user's
+        # history; computed so both kinds of negatives take the same path below.
         collision = pos_seq.unsqueeze(-1) == neg_seq.unsqueeze(1)  # (batch_size, seq_len, num_negs)
     else:
-        # per position: each real position against its own negatives
+        # per position: each real position against its own negatives. In the einsum, r is a real
+        # position, n a negative and d the embedding dimension: one dot product per (r, n) pair
         neg_logits = torch.einsum("rd,rnd->rn", output_embeddings, neg_embeddings)  # (num_real, num_negs)
         collision = pos_seq.unsqueeze(-1) == neg_seq  # (num_real, num_negs)
 
-    # a temperature below 1 sharpens the softmax. With L2-normed scores in [-1, 1], dividing by
-    # 0.05 spreads them over [-20, 20], so the model has to commit to its top picks
+    # a temperature below 1 sharpens the softmax. L2-normed scores lie in [-1, 1], where the target
+    # can win at most e / (e + 256 / e), about 3% of the softmax against 256 negatives, so the loss
+    # could never get near 0. Dividing by 0.05 spreads the scores over [-20, 20], which lets it.
     pos_logits = pos_logits / temperature
     neg_logits = neg_logits / temperature
     # collision masking: a negative that happens to be the target shouldn't count against it

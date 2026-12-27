@@ -30,7 +30,9 @@ table reports, never to pick anything.
 
 Run (point it at two run directories that sasrec/checkpoint.py made):
     uv run python compare.py checkpoints/train_v9-ml-20m-seed42-1a2b3c4d \\
-        checkpoints/train_v7-ml-20m-seed42-5e6f7a8b --seed-std 0.08 0.08 --device cuda
+        checkpoints/train_v7-ml-20m-seed42-5e6f7a8b --seed-std 0.10 0.06 --device cuda
+(0.10 and 0.06 are the seed stds of HR@10 and NDCG@10 measured on ML-20M, in points; CURRICULUM.md,
+"Reading the Metrics")
 or on Modal, where the checkpoint volume is mounted at checkpoints/:
     uv run modal run --detach remote.py --cmd "python -u compare.py RUN_A RUN_B --dataset ml-20m"
 """
@@ -98,7 +100,7 @@ def load_run(run_dir: str, num_items: int, device: torch.device) -> Tuple[torch.
     args = argparse.Namespace(**state["args"])
     script = os.path.basename(os.path.normpath(run_dir)).split("-")[0]  # e.g. train_v9-ml-20m-seed42-...
     model = build_model(script, args, num_items)
-    # weights from another version of the model's code would load without error and score wrong
+    # weights saved under another weights_version would load without error and score wrong
     checkpoint.check_weights_version(paths[-1], state, model)
     model.load_state_dict(state["model"])
     print(f"Loaded {paths[-1]} ({state['epoch']} epochs)")

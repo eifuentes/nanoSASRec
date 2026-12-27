@@ -5,9 +5,10 @@ Swaps SASRec's Transformer block for the HSTU layer (sasrec/model/hstu.py), keep
 relative bias idea and v7's loss:
     - SiLU replaces softmax in attention, so weights don't have to sum to 1
     - a LayerNorm after attention keeps the unnormalized output in range
-    - the U(X) gate replaces the feed-forward network, and serves as the block's gate, so
-      there is no ReZero
-    - φ1 = SiLU on one combined UVQK projection of the LayerNorm-ed block input
+    - a gate, U, replaces the feed-forward network: it is computed from the block's input and
+      multiplies the attention output feature by feature. HSTU has no ReZero on top of it
+    - U, the values V, the queries Q and the keys K all come from one projection of the
+      LayerNorm-ed block input, followed by SiLU (the paper calls this nonlinearity φ1)
     - HSTU's init for the layer's own weights, its dropout placement, and absolute positions
       counted forward from each user's oldest item (v4-v7 count back from the newest)
     - the relative bias learned per layer and shared across heads (v7's is learned per head
@@ -23,7 +24,7 @@ Run: `uv run python train_v8.py --device cuda`
 
 References:
     - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU architecture
-    - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers
+    - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers, which compares HSTU and SASRec at depth
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - Sampled Softmax loss
 """
 
@@ -47,6 +48,10 @@ DATASETS = ("ml-1m", "ml-20m")
 
 
 def main():
+    """Train v8 with the command-line settings, validate every --eval-every epochs, then report test
+    metrics once and run the demo. A split without validation or test items skips that step (data.py
+    --split), and re-running the same command resumes from the latest checkpoint.
+    """
     parser = argparse.ArgumentParser(description="nanoSASRec train v8")
     parser.add_argument("--dataset", type=str, default="ml-20m", choices=DATASETS, help="Dataset to use")
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
@@ -68,7 +73,8 @@ def main():
     parser.add_argument("--dim", type=int, default=256, help="Embedding dimension size")
     parser.add_argument("--blocks", type=int, default=8, help="Number of attention blocks")
     parser.add_argument("--heads", type=int, default=8, help="Number of attention heads")
-    # The HSTU layer's details. Defaults are HSTU's; each flag switches one detail to an alternative (CURRICULUM v8).
+    # The relative bias, as in v7, then five details of the HSTU layer. Defaults are HSTU's; each of the five
+    # flags after the two bias flags switches one detail to an alternative (CURRICULUM v8).
     parser.add_argument(
         "--rel-pos-bias",
         type=str,
@@ -123,7 +129,7 @@ def main():
         type=str,
         default="user",
         choices=["user", "position"],
-        help="How negatives are drawn (sasrec/loss.py). user: one set per user, reused at every position, "
+        help="How negatives are drawn (sasrec/dataset.py). user: one set per user, reused at every position, "
         "skipping the user's history. position: a fresh set at every position from the whole catalog",
     )
     parser.add_argument("--num-negatives", type=int, default=256, help="Number of negatives to sample for training")
@@ -221,6 +227,8 @@ def main():
     # create and setup Adam optimizer
     # betas=(0.9, 0.98) from Vaswani et al. (2017), PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
+    # an "epoch" is len(train_users) // batch_size batches of randomly drawn users: about one pass, not each
+    # user exactly once
     batches_per_epoch = len(train_users) // args.batch_size
     print("Estimate batches per epoch:", batches_per_epoch)
 
@@ -240,9 +248,9 @@ def main():
             # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
-            # Sampled input user sequences, causal preserving target positives, and, with --negatives user, one set of negatives per user
-            # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
-            # each row in batch_size is a sampled user
+            # One batch: each row is one sampled user. input_seq and pos_seq are (batch_size, max_len - 1);
+            # pos_seq is input_seq shifted by one, so column t holds the item position t should predict.
+            # With --negatives user, neg_seq is (batch_size, num_negs): one set of negatives per user.
             input_seq, pos_seq, neg_seq, timestamps = sample_batch(
                 user_train,
                 users=train_users,
@@ -256,7 +264,8 @@ def main():
             # Convert numpy int64 arrays to torch LongTensors
             input_seq = torch.as_tensor(input_seq).to(device)  # (batch_size, seq_len)
             pos_seq = torch.as_tensor(pos_seq).to(device)  # (batch_size, seq_len)
-            neg_seq = torch.as_tensor(neg_seq).to(device)  # (batch_size, num_negs)
+            # (batch_size, num_negs); it has 0 columns with --negatives position, which draws them below
+            neg_seq = torch.as_tensor(neg_seq).to(device)
             if timestamps is not None:
                 # (batch_size, seq_len + 1): each input's time, then the last target's. For every
                 # position, the next column is "now": the time of the item it predicts (bias.py)
@@ -268,6 +277,7 @@ def main():
             )  # (batch_size, seq_len, embedding_dim)
             # Negatives: one set per user from sample_batch, or a fresh set at every position
             if args.negatives == "position":
+                # (batch_size, seq_len, num_negs)
                 neg_seq = sample_negatives_per_position(pos_seq, num_items, args.num_negatives)
 
             # Calculate Sampled Softmax (SSM) loss, see sasrec/loss.py
@@ -284,7 +294,7 @@ def main():
             # Conduct backwards propagation and update parameters
             ssml.backward()
             optimizer.step()
-            # log current batch iteration loss value
+            # add this batch's loss to the epoch total
             epoch_loss += ssml.item()
 
         # log loss and periodically do evaluation

@@ -148,7 +148,7 @@ def sample_batch(
     batch_users = random.sample(users, k=batch_size)
 
     # 2. Pre-allocate matrices in memory of type int64 which is equal to torch LongTensor later
-    # NOTE: (max_len - 1) is a result of the position prediction setup of autoregressive models like SASRec
+    # NOTE: max_len - 1 columns: the first item is only ever an input and the last only ever a target
     input_seq_batch = np.zeros((batch_size, max_len - 1), dtype=np.int64)
     target_pos_seq_batch = np.zeros((batch_size, max_len - 1), dtype=np.int64)
     # NOTE: We sample a set of negatives per user that get reused for each position/target combination
@@ -175,15 +175,15 @@ def sample_batch(
             # NOTE: the sequence is ordered by time starting with oldest to newest
             user_seq = user_seq[user_seq_len - max_len :]
         else:
-            # Pad with 0 at the beginning (pre-padding)
+            # Pad with 0 on the left, so the most recent item is always in the last column
             user_seq = [0] * (max_len - user_seq_len) + user_seq
 
-        # 4. Shift sequences for autoregressive prediction
-        # input is 0 to t-1, target is 1 to t
+        # 4. Shift by one: position t reads the items up to t and is trained to predict item t + 1
         input_user_seq = user_seq[:-1]
         target_user_seq = user_seq[1:]
 
-        # 5. Sample `num_negs` negatives per user using a rejection sampling approach
+        # 5. Draw num_negs negatives for this user by rejection sampling: draw random items and keep
+        # the ones outside the user's history, until there are num_negs
         user_negs = np.zeros(num_negs, dtype=np.int64)
 
         # Rejection sampling loop
@@ -192,7 +192,7 @@ def sample_batch(
             # Sample a block of random IDs in C-speed, then filter in python.
             # Uses NumPy's global RNG so set_seed(...) in the caller controls sampling.
             # NOTE: `num_items + 1` is due to exclusive nature of randint on the high side so all item ids are included
-            # NOTE: we start with 1 in randint since 0 is reserved for the padding token in the item ID lookups
+            # NOTE: we start with 1 in randint since 0 is the padding ID
             samples = np.random.randint(1, num_items + 1, size=num_negs - count)
             for s in samples:
                 if s not in seen_items:
@@ -208,8 +208,8 @@ def sample_batch(
 
         # 7. Build the parallel timestamp sequence with the same padding/truncation. It is not
         # shifted: all max_len timestamps are kept, the inputs' and the last target's. Padding gets
-        # a filler 0 to keep the batch a rectangle. No item attends to padding, so the model never
-        # reads it.
+        # a filler 0 to keep the batch a rectangle. No item attends to padding, so no output depends
+        # on it (sasrec/model/bias.py, time_gaps).
         if timestamp_batch is not None:
             user_ts = timestamps[user_id]
             ts_len = len(user_ts)

@@ -26,7 +26,8 @@ def init_embeddings(item_table: nn.Embedding, position_table: Optional[nn.Embedd
 
     Items: a normal with std 0.02, cut at 2 std (which leaves a std of 0.018), and a zero padding
     row. The model multiplies them by sqrt(d) going in, as v1-v3 and HSTU do, and scores items
-    against the unscaled table. Positions: Xavier normal.
+    against the unscaled table. Positions: Xavier normal, which is Glorot's init drawn from a
+    normal with std sqrt(2 / (rows + columns)).
 
     v1-v3 start both tables with Glorot uniform, TensorFlow's default in the code released with the
     SASRec paper. Its std depends on the catalog size: 0.024 for the items on ML-1M, 0.0086 on ML-20M. HSTU's

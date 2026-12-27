@@ -1,11 +1,12 @@
 """
-train_v6.py - SASRec + gated residuals (ReZero) for depth
+train_v6.py - SASRec + gated residuals (ReZero)
 
-Adds a gate on each residual branch to make deeper models worthwhile.
-v5 showed depth helps, with diminishing returns.
-The gate is ReZero: one learned scalar per sublayer that starts at 0, so each block starts
-as identity and the model learns how much each block should contribute to the residual
-stream. --residual-gate none turns it off, which is v5's block (CURRICULUM v6).
+Adds a gate on each residual branch, so a deep stack is safe to start. Every block adds its
+output onto a running sum, the residual stream, and before training that output is noise. The
+gate is ReZero: one learned scalar per sublayer (attention, feed-forward) that starts at 0, so
+every block starts as a pass-through and the model learns how much of each block to add.
+On ML-20M it ties v5 on accuracy at 8 blocks; what it buys is a model that starts the same way
+at any depth (CURRICULUM v6). --residual-gate none turns it off, which is v5's block.
 
 v6 is the first version to import the shared sasrec/ package; v1-v4 are single files. Two other
 things change from v5: CUDA matrix multiplies run in TF32 (--no-tf32 turns it off), and only the
@@ -14,7 +15,7 @@ pre-LN block wiring is kept.
 Run: `uv run python train_v6.py --device cuda`
 
 References:
-    - Kang & McAuley, 2018 (arxiv: 1808.09781) - SASRec architecture
+    - Kang & McAuley, ICDM 2018 (arxiv: 1808.09781) - SASRec architecture
     - Bachlechner et al., UAI 2021 (arxiv: 2003.04887) - ReZero residual scaling
     - Guo et al., 2024 (arxiv: 2412.00714) - Scaling New Frontiers, depth scaling analysis
     - Klenitskiy & Vasilev, RecSys 2023 (arxiv: 2309.07602) - Sampled Softmax loss
@@ -38,6 +39,10 @@ DATASETS = ("ml-1m", "ml-20m")
 
 
 def main():
+    """Train v6 with the command-line settings, validate every --eval-every epochs, then report test
+    metrics once and run the demo. A split without validation or test items skips that step (data.py
+    --split), and re-running the same command resumes from the latest checkpoint.
+    """
     parser = argparse.ArgumentParser(description="nanoSASRec train v6")
     parser.add_argument("--dataset", type=str, default="ml-20m", choices=DATASETS, help="Dataset to use")
     parser.add_argument("--data-dir", type=str, default="data", help="Root data directory")
@@ -139,6 +144,8 @@ def main():
     # create and setup Adam optimizer
     # betas=(0.9, 0.98) from Vaswani et al. (2017), PyTorch default is (0.9, 0.999)
     optimizer = Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
+    # an "epoch" is len(train_users) // batch_size batches of randomly drawn users: about one pass, not each
+    # user exactly once
     batches_per_epoch = len(train_users) // args.batch_size
     print("Estimate batches per epoch:", batches_per_epoch)
 
@@ -158,9 +165,9 @@ def main():
             # Zero out the last loop's gradient accumulations
             optimizer.zero_grad()
 
-            # Sampled input user sequences, causal preserving target positives, and user-level negatives for loss calculation
-            # input and positive sequence arrays are max_len - 1 length due to autoregressive learning task setup
-            # each row in batch_size is a sampled user
+            # One batch: each row is one sampled user. input_seq and pos_seq are (batch_size, max_len - 1);
+            # pos_seq is input_seq shifted by one, so column t holds the item position t should predict.
+            # neg_seq is (batch_size, num_negs): one set of negatives per user, shared by every position.
             input_seq, pos_seq, neg_seq, _ = sample_batch(
                 user_train,
                 users=train_users,
@@ -180,25 +187,31 @@ def main():
             pos_embedding_seq = model.item_embedding_table(pos_seq)  # (batch_size, seq_len, embedding_dim)
             neg_embedding_seq = model.item_embedding_table(neg_seq)  # (batch_size, num_negs, embedding_dim)
 
-            # Calculate the scores aka logits with the processed input sequence for the positive and negative examples each
+            # Score the candidates (the scores are also called logits). For the positive, multiply each
+            # position's output by its own target's embedding and sum over the embedding dimension: one
+            # score per position.
             pos_logits_seq = torch.multiply(output_embedding_seq, pos_embedding_seq).sum(
                 dim=-1
             )  # (batch_size, seq_len)
+            # For the negatives, every position is scored against every one of the user's negatives. The
+            # output is (batch_size, seq_len, dim) and the negatives are (batch_size, num_negs, dim), so
+            # transpose(1, 2) turns the negatives into (batch_size, dim, num_negs) and the matmul gives
+            # one score for each (position, negative) pair.
             neg_logits_seq = torch.matmul(
                 output_embedding_seq, neg_embedding_seq.transpose(1, 2)
-            )  # size(batch_size, seq_len, num_negs)
+            )  # (batch_size, seq_len, num_negs)
 
             # Calculate Sampled Softmax (SSM) loss
             # Loss: -log( exp(score_pos) / (exp(score_pos) + sum(exp(score_neg))) )
             # NOTE: the version used below is numerically unstable: exp(x) overflows float32 above
             # about 88 (inf / inf gives NaN), and a probability below about 1e-45 rounds to 0, whose
-            # log is -inf. It is kept here so v6 changes only the residual gate; v7 moves to the
-            # stable logsumexp form in sasrec/loss.py.
+            # log is -inf. It is kept here so the loss stays v5's and the gate is the only change to
+            # the model; v7 moves to the stable logsumexp form in sasrec/loss.py.
             neg_seq_logits_exp_sum = neg_logits_seq.exp().sum(dim=-1)  # (batch_size, seq_len)
             pos_seq_logits_exp = pos_logits_seq.exp()  # (batch_size, seq_len)
             loss = -torch.log(
                 pos_seq_logits_exp / (pos_seq_logits_exp + neg_seq_logits_exp_sum)
-            )  # size(batch_size, seq_len)
+            )  # (batch_size, seq_len)
             # Below would be the more stable version than above but not as easy to read
             # -----
             # stack positive and negatives together: (batch_size, seq_len, 1 + num_negs)
@@ -213,14 +226,14 @@ def main():
             # original (padded):  [0, 0, 0, A, B, C]
             #             input:  [0, 0, 0, A, B]     (padded[:-1])
             #            target:  [0, 0, A, B, C]     (padded[1:])
-            mask = pos_seq != 0  # boolean True where pad value `0` is not present
+            mask = pos_seq != 0  # True where the target is a real item, False where it is padding (0)
             loss = loss * mask
             # preserves averaging with variable padded sequences over only valid positions
             ssml = loss.sum() / mask.sum()
             # Conduct backwards propagation and update parameters
             ssml.backward()
             optimizer.step()
-            # log current batch iteration loss value
+            # add this batch's loss to the epoch total
             epoch_loss += ssml.item()
 
         # log loss and periodically do evaluation

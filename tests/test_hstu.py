@@ -140,3 +140,15 @@ def test_each_single_change_from_hstus_layer_builds_and_runs(change):
     items = torch.randint(1, NUM_ITEMS + 1, (2, 8))
     timestamps = torch.cumsum(torch.randint(0, 100_000, (2, 9)), dim=1)  # 8 items' times, then now_ts
     model(items, timestamps).sum().backward()
+
+
+def test_padding_goes_in_as_zeros():
+    # a padding position has no item, and its position embedding is taken away again before the layers
+    model = HSTU(NUM_ITEMS, 9, dropout_rate=0.0, embedding_dim=16, num_blocks=1, num_heads=2).eval()
+    seen = {}
+    model.hstu_layers[0].register_forward_pre_hook(lambda module, args: seen.update(x=args[0]))
+    items = torch.tensor([[0, 0, 0, 4, 9, 2, 7, 5]])
+    timestamps = torch.tensor([[0, 0, 0, 10, 20, 30, 40, 50, 60]])
+    with torch.no_grad():
+        model(items, timestamps)
+    assert (seen["x"][0, :3] == 0).all() and (seen["x"][0, 3:] != 0).any(dim=-1).all()

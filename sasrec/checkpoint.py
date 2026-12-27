@@ -12,7 +12,8 @@ are lost.
 A checkpoint holds the model, the optimizer, and the state of every random
 number generator training draws from (Python for user sampling, NumPy for
 per-user negatives, torch for init, dropout and per-position negatives). Restoring all of them makes a
-resumed run produce the same weights as one that was never interrupted.
+resumed run pick up exactly where it stopped. On CPU it then produces the same weights as a run that was
+never interrupted; on a GPU the last bits can differ (DETAILS.md, "When a resumed run matches exactly").
 
 A run's name doesn't change when the code does, so two checks stop a run from continuing a
 checkpoint that older code wrote under the same name: the saved arguments must match the current
@@ -35,13 +36,11 @@ import torch
 
 from sasrec import get_git_sha
 
-# The weights version of a checkpoint that records none: 0.5.0 was the last release whose
-# checkpoints didn't. HSTU's weights haven't changed since, so its 0.5.0 runs still load.
-UNVERSIONED = "0.5.0"
-
 # Arguments that don't change the weights a run produces, so they are left out of
 # the run name. Leaving out --epochs means a finished run can be extended by
-# re-running it with a larger --epochs (the learning rate is constant).
+# re-running it with a larger --epochs (the learning rate is constant). --data-dir says
+# where the data is, not what it is: a run on another copy of a dataset under the same
+# name needs its own --checkpoint-dir, or it resumes the first copy's checkpoints.
 ARGS_EXCLUDED_FROM_RUN_HASH = (
     "data_dir",
     "device",
@@ -104,7 +103,7 @@ def save(directory: str, epoch: int, model: torch.nn.Module, optimizer: torch.op
     state = {
         "epoch": epoch,
         "model": model.state_dict(),
-        "weights_version": getattr(model, "weights_version", UNVERSIONED),  # checked by resume() and compare.py
+        "weights_version": model.weights_version,  # checked by resume() and compare.py
         "git_sha": get_git_sha(),  # the commit that saved this file. Nothing checks it: it is here to be read
         "optimizer": optimizer.state_dict(),
         "rng": _rng_state(),
@@ -125,7 +124,7 @@ def resume(
     With `args`, first check that the checkpoint was written with the same arguments. The
     run name leaves out arguments at their defaults, so a run written before a default
     changed has the same name as a new run with the new default; this stops it resuming.
-    A checkpoint saved under another version of the model's code is refused too.
+    A checkpoint saved under another weights_version is refused too (check_weights_version).
     """
     paths = sorted(glob.glob(os.path.join(directory, "epoch_*.pt")), reverse=True)
     if args is not None:
@@ -158,16 +157,16 @@ def _epoch_of(path: str) -> int:
 
 
 def check_weights_version(path: str, state: dict, model: torch.nn.Module):
-    """Raise if the checkpoint `state`, read from `path`, was saved under another version of the model's code.
+    """Raise if the checkpoint `state`, read from `path`, was saved under another weights_version than the model's.
 
     A model's weights_version names the release in which a code change last made saved weights
     compute something else, or start from another init (sasrec/model/sasrec.py). Neither the run
     name nor the saved arguments change with the code, so without this check a checkpoint from
-    before that release would be resumed, or scored by compare.py, without error. A checkpoint
-    with no version counts as UNVERSIONED.
+    before that release would be resumed, or scored by compare.py, without error. Checkpoints
+    record a version since 1.0.0, so one without is older and refused too.
     """
-    saved = state.get("weights_version", UNVERSIONED)
-    current = getattr(model, "weights_version", UNVERSIONED)
+    saved = state.get("weights_version", "none (before 1.0.0)")
+    current = model.weights_version
     if saved != current:
         raise ValueError(
             f"{path} was saved under weights version {saved}, and this model's weights last changed in "

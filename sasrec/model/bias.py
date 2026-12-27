@@ -1,10 +1,11 @@
 """
 bias.py - relative attention bias for nanoSASRec v7+ (SASRec in v7, HSTU in v8+)
 
-Instead of telling the model which position an item sits in, a relative bias adds a learned number
-to each attention score based on how far apart the query and key items are: in steps
-(position) and in seconds (time). Both use HSTU's layouts (Zhai et al. 2024), and each can be
-turned off with "none" (a dataset without timestamps has no time bias):
+An absolute position embedding tells the model which position an item sits in. A relative bias
+adds a learned number to each attention score, read from how far back the key item is: in steps
+from the query (position) and in seconds from the query's "now" (time, explained below). Both use
+HSTU's layouts (Zhai et al. 2024), and each can be turned off with "none" (a dataset without
+timestamps has no time bias):
 
     position ("--rel-pos-bias")
         per-distance  one learned value per distance, 0 to max_seq_len - 2
@@ -23,7 +24,7 @@ MovieLens has no request log, so evaluation uses the held-out item's own timesta
 more exact than a live system gets (CURRICULUM v7).
 
 References:
-    - Raffel et al., 2020 (arxiv: 1910.10683) - T5 relative position bias (bucketed distances)
+    - Raffel et al., JMLR 2020 (arxiv: 1910.10683) - T5 relative position bias (bucketed distances)
     - Zhai et al., ICML 2024 (arxiv: 2402.17152) - HSTU relative attention bias (position + time)
 """
 
@@ -80,14 +81,18 @@ def time_gaps(timestamps: torch.Tensor) -> torch.Tensor:
     Unlike positional distances (the same for every user), time gaps are per user,
     so the shape is (batch_size, seq_len, seq_len), not (seq_len, seq_len).
 
-    A padding position's timestamp is a filler 0, so a gap to or from it means nothing. The models
-    never use those gaps, because no item attends to padding.
+    A padding position's timestamp is a filler 0, so a gap to or from it means nothing. No output
+    depends on one. No item attends to a padding position. A padding position attends only to
+    itself in SASRec, and a softmax over one score is 1 whatever bias is added to it. In HSTU it
+    attends to nothing.
 
     Args:
         timestamps: (batch_size, seq_len + 1)
     """
-    now, keys = timestamps[:, 1:], timestamps[:, :-1]
-    return now.unsqueeze(2) - keys.unsqueeze(1)
+    # column i of `now` is position i's "now", the next timestamp; column j of `keys` is item j's time
+    now, keys = timestamps[:, 1:], timestamps[:, :-1]  # each (batch_size, seq_len)
+    # (batch_size, seq_len, 1) - (batch_size, 1, seq_len) broadcasts to every (query i, key j) pair
+    return now.unsqueeze(2) - keys.unsqueeze(1)  # (batch_size, seq_len, seq_len)
 
 
 class RelativeAttentionBias(nn.Module):
@@ -129,8 +134,8 @@ class RelativeAttentionBias(nn.Module):
             # one row per distance 0..max_distance, the farthest a key can be at the training length
             self.position_table = nn.Embedding(num_embeddings=max_distance + 1, embedding_dim=bias_dim)
         if time_bias == "log128":
-            # learns how time gaps between interactions affect attention. Items consumed minutes
-            # apart (same session) get a different bias than items months apart (behavior drift).
+            # one learned value per time bucket: an item rated minutes before the prediction (the same
+            # session) gets a different bias from one rated months before
             self.time_table = nn.Embedding(num_embeddings=NUM_LOG_TIME_BUCKETS + 1, embedding_dim=bias_dim)
 
         if position_bias != "none":

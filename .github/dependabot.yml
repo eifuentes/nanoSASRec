@@ -1,0 +1,22 @@
+# The results depend on two packages, torch and numpy, and uv.lock keeps them at the versions the
+# published runs used. A pull request that changes either needs the results rerun.
+# Dependabot is set to open pull requests for security fixes only, with the fixes for every other
+# package in one pull request.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "quarterly"
+    open-pull-requests-limit: 0 # no pull requests for routine version updates
+    ignore:
+      - dependency-name: "torch"
+      - dependency-name: "numpy"
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "torch"
+          - "numpy"

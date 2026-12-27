@@ -140,6 +140,20 @@ Estimate batches per epoch: 47
 
 **What we built.** A causal Transformer decoder (SASRec) trained with binary cross-entropy loss and 1 negative per positive, evaluated with leave-one-out ranking against 100 random negatives. Each position attends to the items before it and predicts the next one, so a sequence gives one training signal per position, not one per user.
 
+**One training example, from real data.** User 1, the user in the demo above, has 51 training items in ML-1M. v1 reads the last 199 items of a history; here the window is 8 so it fits on the page. `sample_batch` cuts the end of user 1's history into 7 positions, each with one random negative (seed 42):
+
+| Position | Has read, oldest to newest | Positive: the next item | Negative: one random item |
+|----------|----------------------------|-------------------------|---------------------------|
+| 1 | Tarzan | A Close Shave | The Conversation |
+| 2 | Tarzan, A Close Shave | Aladdin | Double Team |
+| 3 | Tarzan, A Close Shave, Aladdin | Toy Story | Microcosmos |
+| 4 | ... Toy Story | A Bug's Life | Ghost |
+| 5 | ... A Bug's Life | Antz | Under Capricorn |
+| 6 | ... Antz | The Hunchback of Notre Dame | Peter Pan |
+| 7 | ... The Hunchback of Notre Dame | Hercules | Lethal Weapon 3 |
+
+Position 3 has read Tarzan, A Close Shave and Aladdin, and nothing after them, and is trained to score Toy Story above Ghost. One sequence gives seven training signals. The next two items, Mulan and Pocahontas, are user 1's validation and test items and never appear as targets. A negative is only an item outside the user's training history, not one they dislike: Peter Pan would fit user 1's history well. Most random items are as easy to rule out as Lethal Weapon 3 after a row of animated films, which is the weakness at the end of this section.
+
 **Where in the code.** `train_v1.py` reads top to bottom, but this order follows the data: `sample_batch` (how a history becomes inputs, targets and negatives), `SASRec.forward` (embeddings, the attention mask, the blocks), `SASRec.predict` and the loss in `main`, then `evaluate`.
 
 **It reproduces the paper.** v1 uses the paper's settings for ML-1M (embedding size 50, 2 blocks, 1 head, dropout 0.2, Adam at learning rate 0.001, batches of 128) and its evaluation, and comes within a point of its numbers: test HR@10 0.8214 and NDCG@10 0.5923 in the run above (a MacBook GPU, commit `2597319`; 0.8192 and 0.5887 on a Modal A10), against 0.8245 and 0.5905 in the paper (Table III).
@@ -149,6 +163,19 @@ Estimate batches per epoch: 47
 **The starting weights matter more than they look.** `init_weights` starts the model the way the code released with the paper does ("the authors' code" from here on): Glorot uniform for every weight (Glorot & Bengio 2010), zero biases, and item embeddings multiplied by sqrt(d) going in. The paper doesn't mention any of this, and the model trains without it. But PyTorch's default for an embedding table is N(0, 1), about 40 times larger than the item table here (std 0.024). With PyTorch's defaults the same model ends more than 8 points lower, at test HR@10 0.7338 and NDCG@10 0.4735 (`train_v1.py` at commit `d9774e5`, which set no init). For its first 40 epochs it also sits at a validation HR@10 of 0.43 to 0.44, about what ranking by popularity scores (0.43 in the paper's Table III), before it starts using the sequence. The likely cause is the optimizer, not the model: Adam moves a weight by at most about the learning rate per step, so a table that starts 40 times larger takes 40 times as long to change by the same proportion ([DETAILS](DETAILS.md#why-embedding-tables-start-small) tests this on v4).
 
 **Padding is left out of everything.** The model reads the last 199 items of each user. A user with fewer gets item 0 in front of their sequence, so every row of a batch has the same length. That filler isn't something the user did, so it is left out three ways: its embedding is zero, the loss skips it as a target, and no item attends to it. The paper's attention formula hides only later positions; the authors' code hides padding too, and v1 follows the code. Every position still attends to itself, so a padding position has something to attend to: itself and nothing else (`SASRec.forward` draws the mask). On ML-1M this doesn't move the accuracy. With padding left visible (`train_v1.py` at commit `637b8c1`, the same seed on the same MacBook), test HR@10 is 0.8219 against 100 sampled items and 0.2404 against the full catalog; with it hidden, 0.8194 and 0.2369, a tie on 6,040 users. (Runs on a MacBook GPU aren't bit-for-bit repeatable: the run above, from the same code, gives 0.8214.)
+
+Here is the mask for a window of 5, as if user 1 had rated only Antz, The Hunchback of Notre Dame and Hercules. Each row is a position reading; each column is a position it may read (✓) or not (·):
+
+```
+reads →        pad   pad   Antz   Hunchback   Hercules
+pad             ✓     ·     ·        ·           ·        padding: itself only
+pad             ·     ✓     ·        ·           ·        padding: itself only
+Antz            ·     ·     ✓        ·           ·
+Hunchback       ·     ·     ✓        ✓           ·
+Hercules        ·     ·     ✓        ✓           ✓
+```
+
+Everything above the diagonal is hidden because it is the future: the causal mask. The padding columns are hidden because they aren't the user's. The diagonal stays, so a padding row still has one position to attend to.
 
 **What's wrong: overconfidence.** BCE treats each item as its own yes/no question, "is this the next item?", and with one negative it only has to tell the true item from one random item. That is easy, so the model learns to say yes freely. Avg P(pos), averaged over real targets, ends at 0.87: the model is 87% sure the true item is next, though it is one of 3,416 candidates and a guess would be right about 0.03% of the time (1 in 3,416). With so little to tell apart, it can score many items about as high as the true one. v2 puts the true item up against 256 negatives at once.
 
@@ -205,6 +232,18 @@ Estimate batches per epoch: 47
 **What we changed.** The loss, and with it the negatives: each positive now faces 256 of them, where v1 has one. The model is the same as v1's, except that v1's `predict()` helper is gone, because scoring now happens in the training loop. The changes are in three places: `sample_batch` returns negatives shared by all of a user's positions, shape (batch, num_negs), instead of one per position, shape (batch, seq_len), and draws them with NumPy, with replacement; a matmul scores every position against every negative; and sampled softmax replaces BCE.
 
 **What sampled softmax does differently.** Instead of a separate yes/no question for each candidate (BCE), sampled softmax asks "which of these 257 items is the correct next one?" The positive competes against 256 negatives in one softmax. The probabilities must sum to 1, so the model can't say yes to everything: pushing one item up pushes the others down.
+
+A small example, with three candidates and made-up scores:
+
+| | Positive | Negative 1 | Negative 2 |
+|---|---|---|---|
+| Score | 3.0 | 2.0 | 2.0 |
+| BCE: sigmoid(score), each item on its own | 0.95 | 0.88 | 0.88 |
+| Softmax: each item's share of 1 | 0.58 | 0.21 | 0.21 |
+| BCE with every score 2 higher | 0.99 | 0.98 | 0.98 |
+| Softmax with every score 2 higher | 0.58 | 0.21 | 0.21 |
+
+BCE says yes to all three. Raising every score makes it surer of all of them, and only its negative terms push back. Softmax doesn't move when every score rises by the same amount: only the gaps between scores count, so the only way to raise the positive's share is to score it further above the negatives.
 
 **Why the loss doesn't go to zero.** v2's loss drops from 5.05 to 2.64 and is nearly flat by the end, well below chance (5.55). It can't reach zero, because picking the one true item out of 257 is genuinely uncertain.
 
@@ -593,6 +632,19 @@ timestamps:  7:00:00   7:00:40   7:01:10   now_ts
 
 In training, each position's "now" is the next item's timestamp, so a batch's timestamps are simply those of the whole sequence. In a live system, `now_ts` is the time of the request. MovieLens has no request log, so evaluation passes the held-out item's own timestamp. That is more exact than a live system gets: it knows when the request arrived, not when the user will act on the answer.
 
+**What real gaps look like.** User 76677 in ML-20M, at the moment of their test item (Sex Drive, rated on 29 March 2009), so "now" is that rating's timestamp. These are the last six items the model reads:
+
+| Item, oldest first | Rated before "now" | Time bucket |
+|--------------------|--------------------|-------------|
+| Borat (2006) | 567 days | 58 |
+| Seven Pounds (2008) | 61 days | 51 |
+| The Love Guru (2008) | 5 min 15 s | 19 |
+| Changeling (2008) | 2 min 42 s | 16 |
+| The Curious Case of Benjamin Button (2008) | 1 min 50 s | 15 |
+| Madagascar: Escape 2 Africa (2008) | 54 s | 13 |
+
+After two months away, this user rated five movies in about five minutes, the test item included. The position bias sees these six as one to six steps back. The time bias also sees that the last four belong to the current visit and the first two don't. Most MovieLens ratings come in bursts like this one: 83% of consecutive ratings in ML-20M are less than a minute apart, and 4% are a day or more apart. They are times of rating, not of watching; "What 'now' is worth", below, says how much of the time bias's gain that leaves specific to MovieLens.
+
 **Results on ML-20M (8 blocks, dim 256, 8 heads, 100 epochs, seed 42; v6 at commit `2597319`, v7 at `eecfed9`, which trains the same model):**
 
 | Config | Test HR@10 | Test NDCG@10 |
@@ -694,6 +746,28 @@ Three things change from SASRec's block:
 2. **A LayerNorm after attention.** Without softmax the output isn't bounded, so it is normalized before use.
 3. **A gate replaces the feed-forward network.** U, computed from the block's input, multiplies the attention output feature by feature. HSTU has no ReZero, and adding one ties (below).
 
+Side by side (dropout left out):
+
+```mermaid
+flowchart LR
+  subgraph S["SASRec's block (v7): two sublayers"]
+    direction TB
+    sx["x"] --> sln1["LayerNorm"] --> sattn["softmax attention<br/>softmax(QKᵀ / √head_dim + bias) · V"] --> sg1["× α (ReZero)"] --> sadd1(("+"))
+    sx --> sadd1
+    sadd1 --> sln2["LayerNorm"] --> sffn["feed-forward<br/>Linear, ReLU, Linear"] --> sg2["× α (ReZero)"] --> sadd2(("+"))
+    sadd1 --> sadd2
+  end
+  subgraph H["HSTU's layer (v8): one"]
+    direction TB
+    hx["x"] --> hln["LayerNorm"] --> hproj["Linear to 4 × dim, then SiLU"]
+    hproj -->|"Q, K, V"| hattn["SiLU attention<br/>SiLU(QKᵀ + bias) / n · V"]
+    hattn --> hln2["LayerNorm"] --> hgate(("⊙"))
+    hproj -->|"U"| hgate
+    hgate --> hout["Linear"] --> hadd(("+"))
+    hx --> hadd
+  end
+```
+
 v8 keeps v7's loss, and its inputs start as v7's do: the same embedding init, the item embeddings × sqrt(d), and the bias tables at std 0.02. Along with the block come HSTU's forward positions, the init of the layer's own weights, and its bias layout (one bias per layer, shared by its heads, where v7 has one per head, shared by all blocks). The tables below test most of these one at a time. Forward against reversed positions isn't tested. v8 counts from each user's oldest item, so unlike v4's case this isn't a relabeling of the reversed table for the roughly 80% of users with fewer than 199 items.
 
 **The details.** v8 follows the setup behind the paper's ML-20M results, including details the paper's text doesn't spell out. Each detail below has a flag that switches it to an alternative. These ablations (validation, 8 blocks, seed 42, commit `227780d`) trained with 512 negatives per user, before the switch to 256, and measured time gaps without a "now"; v8 itself scored 0.3769 at epoch 70.
@@ -759,6 +833,22 @@ With the same loss and embeddings that start the same way, SASRec's block and HS
 - **Temperature 0.05.** Scores are divided by 0.05 before the softmax, so they span [-20, 20] instead of [-1, 1]. Left in [-1, 1], the true item could win at most about 3% of the softmax against 256 negatives (e / (e + 256 / e)), so the loss could never get near 0.
 - **Negatives drawn per position.** Each position gets its own 256 random negatives from the whole catalog, instead of one set per user, shared by all positions and filtered against the user's history.
 - **Collision masking.** An unfiltered negative can be the target itself; its score is masked so the model isn't pushed away from the right answer.
+
+The sampler change, for one user (n, m and k are different random draws):
+
+```
+Per user (v2-v8)                          Per position (v9)
+one set of 256 for every position         a fresh 256 at every position
+
+position    1    2    3   ...  199        position    1       2       3     ...  199
+target      B    C    D   ...             target      B       C       D     ...
+negatives   └── n1 ... n256, shared ─┘    negatives   n1..    m1..    k1..  ...
+
+shape (batch, 256), filtered              shape (batch, 199, 256), unfiltered
+against the user's history                (hence collision masking)
+```
+
+With batches of 128, a step draws 32,768 negatives per user and about 6.5 million per position (128 × 199 × 256). The loss looks up only the 3 million or so at positions with a real target (Memory, below).
 
 HSTU's ML-20M setup uses 128 negatives. v9 uses 256, eSASRec's number and the one every version since v2 trains with, which did better (below).
 
